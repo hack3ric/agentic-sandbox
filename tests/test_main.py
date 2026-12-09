@@ -441,6 +441,7 @@ class MainTests(unittest.TestCase):
                     kvm=False,
                     graphics=False,
                     mounts=(),
+                    allow_unsafe_cwd=False,
                 ):
                     selected.append((self.backend, wait, list(backend_args)))
 
@@ -495,6 +496,8 @@ class MainTests(unittest.TestCase):
             ):
                 root = Path(tmpdir)
                 paths = make_paths(root)
+                cwd = root / "project"
+                cwd.mkdir()
                 commands = []
 
                 def runner(command, **kwargs):
@@ -512,7 +515,7 @@ class MainTests(unittest.TestCase):
                 backend = make_backend(
                     backend_name, paths, runner=runner, error_type=AgenticSandboxError
                 )
-                app = AgenticSandbox(paths, root, backend=backend)
+                app = AgenticSandbox(paths, cwd, backend=backend)
 
                 with self.assertRaisesRegex(
                     AgenticSandboxError, "stop and recreate it to apply backend options"
@@ -527,3 +530,80 @@ class MainTests(unittest.TestCase):
                 )
                 if running:
                     app.create(backend_args=["--"], wait=False, quiet=True)
+
+    def test_create_refuses_unsafe_cwd_unless_overridden(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            paths = make_paths(root)
+            claude_dir = paths.home / ".claude"
+            claude_dir.mkdir()
+            config_dir = paths.home / ".config"
+            config_dir.mkdir()
+            unsafe_dirs = (
+                Path("/"),
+                paths.home,
+                root,
+                Path("/etc"),
+                Path("/usr/bin"),
+                Path("/var"),
+                paths.data_dir,
+                paths.state_dir,
+                claude_dir,
+                config_dir,
+            )
+            for cwd in unsafe_dirs:
+                with (
+                    self.subTest(cwd=cwd),
+                    patch("agentic_sandbox.main.Paths.detect", return_value=paths),
+                    patch("agentic_sandbox.main.Path.cwd", return_value=cwd),
+                    patch("subprocess.run") as runner,
+                    patch("sys.stderr", io.StringIO()) as stderr,
+                ):
+                    self.assertEqual(main(["-b", "podman", "create"]), 1)
+                    runner.assert_not_called()
+                    self.assertIn("--allow-unsafe-cwd", stderr.getvalue())
+
+            calls = []
+
+            class FakeBackend:
+                name = "podman"
+                active = False
+
+                def is_running(self, identity):
+                    return self.active
+
+                def is_known(self, identity):
+                    return self.active
+
+                def create(self, identity, cwd, wait=False, backend_args=()):
+                    calls.append(("create", cwd))
+                    self.active = True
+
+                def wait_until_ready(self, identity):
+                    calls.append(("wait",))
+
+                def ssh(self, identity, cwd, extra_args):
+                    calls.append(("exec", list(extra_args)))
+                    return 0
+
+            backend = FakeBackend()
+            with (
+                patch("agentic_sandbox.main.Paths.detect", return_value=paths),
+                patch("agentic_sandbox.main.Path.cwd", return_value=paths.home),
+                patch("agentic_sandbox.main.make_backend", return_value=backend),
+            ):
+                self.assertEqual(
+                    main(["-b", "podman", "create", "--allow-unsafe-cwd", "-q"]), 0
+                )
+                self.assertEqual(
+                    main(["-b", "podman", "run", "-q", "--", "true"]), 0
+                )
+            self.assertEqual(
+                calls,
+                [
+                    ("create", paths.home.resolve()),
+                    ("wait",),
+                    ("wait",),
+                    ("exec", ["--", "true"]),
+                ],
+            )

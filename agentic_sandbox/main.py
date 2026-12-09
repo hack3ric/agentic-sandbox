@@ -33,6 +33,25 @@ class AgenticSandboxError(RuntimeError):
     pass
 
 
+UNSAFE_SYSTEM_TREES = (
+    Path("/boot"),
+    Path("/dev"),
+    Path("/etc"),
+    Path("/proc"),
+    Path("/sys"),
+    Path("/usr"),
+)
+UNSAFE_SYSTEM_DIRS = (
+    Path("/bin"),
+    Path("/lib"),
+    Path("/lib64"),
+    Path("/root"),
+    Path("/run"),
+    Path("/sbin"),
+    Path("/var"),
+)
+
+
 @dataclass(frozen=True)
 class Paths:
     repo_root: Path
@@ -175,6 +194,7 @@ class AgenticSandbox:
         kvm: bool = False,
         graphics: bool = False,
         mounts: Sequence[str] = (),
+        allow_unsafe_cwd: bool = False,
     ) -> None:
         if backend_args and backend_args[0] != "--":
             raise AgenticSandboxError(
@@ -187,6 +207,15 @@ class AgenticSandbox:
             raise AgenticSandboxError("--kvm is only supported by the podman backend")
         if graphics and self.backend_name != "podman":
             raise AgenticSandboxError("--graphics is only supported by the podman backend")
+        identity = self.identity_for()
+        if not allow_unsafe_cwd and not (
+            identity.state_file.exists()
+            and (
+                self.backend.is_running(identity)
+                or (self.backend_name == "podman" and self.backend.is_known(identity))
+            )
+        ):
+            self.validate_cwd()
         reserved_targets = [
             self.cwd,
             *(Path("/root") / relative for relative in HOST_BIND_MOUNTS),
@@ -196,7 +225,6 @@ class AgenticSandbox:
             directory_mounts = parse_mounts(mounts, self.cwd, reserved_targets)
         except ValueError as exc:
             raise AgenticSandboxError(str(exc)) from exc
-        identity = self.identity_for()
         self.ensure_directories()
         self.prune_stale_state(identity)
         if self.backend.is_running(identity):
@@ -255,6 +283,38 @@ class AgenticSandbox:
         return self.backend.ssh(
             identity, identity.cwd, extra_args, **({"detached": True} if detached else {})
         )
+
+    def validate_cwd(self) -> None:
+        reason = self.unsafe_cwd_reason(self.cwd)
+        if reason is not None:
+            raise AgenticSandboxError(
+                f"refusing to create sandbox for {self.cwd} ({reason}); "
+                "pass --allow-unsafe-cwd to override"
+            )
+
+    def unsafe_cwd_reason(self, cwd: Path) -> str | None:
+        if cwd == Path("/"):
+            return "the filesystem root"
+        home = self.paths.home.resolve()
+        if cwd == home:
+            return "your home directory"
+        if home.is_relative_to(cwd):
+            return f"an ancestor of your home directory ({home})"
+        if cwd in UNSAFE_SYSTEM_DIRS or any(
+            cwd.is_relative_to(path) for path in UNSAFE_SYSTEM_TREES
+        ):
+            return "a system directory"
+        for managed_dir in (
+            self.paths.data_dir.resolve(),
+            self.paths.state_dir.resolve(),
+        ):
+            if cwd.is_relative_to(managed_dir) or managed_dir.is_relative_to(cwd):
+                return "an agentic-sandbox data or state directory"
+        for relative in HOST_BIND_MOUNTS:
+            bind_dir = (home / relative).resolve()
+            if cwd.is_relative_to(bind_dir) or bind_dir.is_relative_to(cwd):
+                return "a host agent config directory"
+        return None
 
     def validate_detached_command(self, extra_args: Sequence[str]) -> None:
         if self.backend_name != "podman":
@@ -524,6 +584,11 @@ def build_parser() -> argparse.ArgumentParser:
         "(guest defaults to the absolute host path)",
     )
     create_parser.add_argument(
+        "--allow-unsafe-cwd",
+        action="store_true",
+        help="allow creating a sandbox for $HOME, /, system, or config directories",
+    )
+    create_parser.add_argument(
         "backend_args",
         nargs=argparse.REMAINDER,
         help="options passed to the selected backend after --",
@@ -598,6 +663,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 kvm=args.kvm,
                 graphics=args.graphics,
                 mounts=args.mounts,
+                allow_unsafe_cwd=args.allow_unsafe_cwd,
             )
             return 0
         if args.command == "run":

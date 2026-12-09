@@ -264,6 +264,8 @@ class PodmanBackendTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             paths = make_paths(root)
+            cwd = root / "project"
+            cwd.mkdir()
             commands = []
             running = False
 
@@ -285,7 +287,7 @@ class PodmanBackendTests(unittest.TestCase):
 
             backend = PodmanBackend(paths, runner=runner, error_type=AgenticSandboxError)
             backend.wait_for_container = lambda identity: commands.append(["wait"])
-            app = AgenticSandbox(paths, root, backend=backend)
+            app = AgenticSandbox(paths, cwd, backend=backend)
 
             self.assertEqual(
                 app.run_sandbox(["--", "sleep", "10"], quiet=True, detached=True), 7
@@ -743,11 +745,13 @@ class PodmanBackendTests(unittest.TestCase):
                 ):
                     root = Path(tmpdir)
                     paths = make_paths(root)
+                    cwd = root / "project"
+                    cwd.mkdir()
                     commands = []
                     backend = self.make_backend(paths, commands)
                     backend.is_known = lambda identity: True
                     backend.is_running = lambda identity, running=running: running
-                    app = AgenticSandbox(paths, root, backend=backend)
+                    app = AgenticSandbox(paths, cwd, backend=backend)
                     with self.assertRaisesRegex(
                         AgenticSandboxError, f"was created without --{feature}"
                     ):
@@ -762,12 +766,14 @@ class PodmanBackendTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             paths = make_paths(root)
+            cwd = root / "project"
+            cwd.mkdir()
             commands = []
             backend = self.make_backend(paths, commands)
             backend.is_known = lambda identity: True
             backend.is_running = lambda identity: True
             backend.gui_enabled = lambda identity: True
-            app = AgenticSandbox(paths, root, backend=backend)
+            app = AgenticSandbox(paths, cwd, backend=backend)
             with patch.object(backend, "wait_for_container") as wait:
                 app.create(gui=True, wait=True, quiet=True)
             wait.assert_called_once_with(app.identity_for())
@@ -949,9 +955,11 @@ class PodmanBackendTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             paths = make_paths(root)
+            cwd = root / "project"
+            cwd.mkdir()
             commands = []
             backend = self.make_backend(paths, commands)
-            app = AgenticSandbox(paths, root, backend=backend)
+            app = AgenticSandbox(paths, cwd, backend=backend)
             devices = [Path("/dev/dri/renderD128"), Path("/dev/dri/renderD129")]
             with (
                 patch.object(backend, "graphics_devices", return_value=devices),
@@ -1030,7 +1038,9 @@ class PodmanBackendTests(unittest.TestCase):
 
                 backend = PodmanBackend(paths, runner=runner, spinner_enabled=False)
                 backend.should_allocate_tty = lambda: False
-                app = AgenticSandbox(paths, root, backend=backend)
+                cwd = root / "project"
+                cwd.mkdir()
+                app = AgenticSandbox(paths, cwd, backend=backend)
                 with patch.object(backend, "ensure_workspace") as workspace:
                     app.create(**{feature: True}, quiet=True)
                     app.create(**{feature: True}, quiet=True)
@@ -1118,9 +1128,11 @@ class PodmanBackendTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             paths = make_paths(root)
+            cwd = root / "project"
+            cwd.mkdir()
             commands = []
             backend = self.make_backend(paths, commands)
-            app = AgenticSandbox(paths, root, backend=backend)
+            app = AgenticSandbox(paths, cwd, backend=backend)
             with (
                 patch.object(Path, "is_char_device", return_value=True),
                 patch(
