@@ -17,6 +17,8 @@ from .mounts import DirectoryMount
 DEFAULT_RUNTIME_SIZE = "32G"
 DEFAULT_BOOT_TIMEOUT_SECONDS = 60.0
 DEFAULT_BOOT_POLL_INTERVAL_SECONDS = 1.0
+BASE_IMAGE_VERSION = 1
+IMAGE_FILENAME = "image.raw"
 HOST_MIRRORLIST_TARGETS = (
     Path("mkosi.sandbox/etc/pacman.d/mirrorlist"),
     Path("mkosi.extra/etc/pacman.d/mirrorlist"),
@@ -110,8 +112,7 @@ class MkosiBackend(Backend):
         self.ensure_image_dir()
         self.ensure_workspace(force=True)
         self.ensure_ssh_credentials()
-        self.run(self.mkosi_cmd("-f", "build"))
-        self.write_build_marker()
+        self.build_image()
 
     def running_names(self) -> set[str]:
         records = self.list_records([
@@ -200,9 +201,18 @@ class MkosiBackend(Backend):
         self.run(self.mkosi_cmd("genkey"))
 
     def ensure_image_built(self) -> None:
-        if self.build_marker.exists():
-            return
-        self.run(self.mkosi_cmd("build"))
+        if not self.image_is_built():
+            self.build_image()
+
+    def image_is_built(self) -> bool:
+        return (
+            self.marker_matches_version(self.build_marker, BASE_IMAGE_VERSION)
+            and (self.image_dir / IMAGE_FILENAME).is_file()
+        )
+
+    def build_image(self) -> None:
+        self.build_marker.unlink(missing_ok=True)
+        self.run(self.mkosi_cmd("-f", "build"))
         self.write_build_marker()
 
     def wait_for_machine(
@@ -269,7 +279,7 @@ class MkosiBackend(Backend):
         return result.returncode == 0 and (result.stdout or "").strip() == "failed"
 
     def write_build_marker(self) -> None:
-        self.write_marker(self.build_marker)
+        self.write_marker(self.build_marker, image_version=BASE_IMAGE_VERSION)
 
     def mkosi_cmd(self, *args: str) -> list[str]:
         return ["mkosi", "--directory", str(self.image_dir), *args]

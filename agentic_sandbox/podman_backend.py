@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import os
 import subprocess
 from collections.abc import Sequence
@@ -471,14 +470,21 @@ class PodmanBackend(Backend):
         if (gui or graphics) and not self.image_is_built(gui=True):
             self.build_image(gui=True)
 
+    def image_exists(self, tag: str) -> bool:
+        result = self.run(
+            ["podman", "image", "exists", tag],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        return result.returncode == 0
+
     def image_is_built(self, gui: bool = False) -> bool:
         marker_path = self.gui_build_marker if gui else self.build_marker
         version = GUI_IMAGE_VERSION if gui else BASE_IMAGE_VERSION
-        try:
-            marker = json.loads(marker_path.read_text(encoding="utf-8"))
-        except (ValueError, OSError):
+        if not self.marker_matches_version(marker_path, version):
             return False
-        return isinstance(marker, dict) and marker.get("image_version") == version
+        return self.image_exists(self.gui_image_tag if gui else self.image_tag)
 
     def build_image(self, gui: bool = False) -> None:
         marker_path = self.gui_build_marker if gui else self.build_marker

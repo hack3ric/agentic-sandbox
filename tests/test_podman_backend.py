@@ -422,7 +422,10 @@ class PodmanBackendTests(unittest.TestCase):
             self.assertTrue(backend.image_is_built())
             self.assertFalse(backend.gui_build_marker.exists())
             backend.ensure_image_built(graphics=True)
-            self.assertEqual(commands[2:], [backend.build_cmd(gui=True)])
+            self.assertEqual(
+                [cmd for cmd in commands[2:] if cmd[:2] == ["podman", "build"]],
+                [backend.build_cmd(gui=True)],
+            )
 
     def test_failed_image_build_invalidates_markers_and_prevents_creation(self) -> None:
         for gui in (False, True):
@@ -455,13 +458,16 @@ class PodmanBackendTests(unittest.TestCase):
                     self.assertRaises(subprocess.CalledProcessError),
                 ):
                     backend.create(identity, root, graphics=True)
-                self.assertEqual(
-                    commands,
-                    [
-                        ["podman", "container", "exists", identity.machine_name],
-                        backend.build_cmd(gui=gui),
-                    ],
-                )
+                expected_commands = [
+                    ["podman", "container", "exists", identity.machine_name],
+                    *(
+                        [["podman", "image", "exists", backend.image_tag]]
+                        if gui
+                        else []
+                    ),
+                    backend.build_cmd(gui=gui),
+                ]
+                self.assertEqual(commands, expected_commands)
                 self.assertFalse(backend.gui_build_marker.exists())
                 self.assertEqual(backend.image_is_built(), gui)
 
@@ -728,11 +734,17 @@ class PodmanBackendTests(unittest.TestCase):
                 backend.write_build_marker(gui=True)
 
                 backend.ensure_image_built()
-                self.assertEqual(commands, [backend.build_cmd()])
+                self.assertEqual(
+                    [cmd for cmd in commands if cmd[:2] == ["podman", "build"]],
+                    [backend.build_cmd()],
+                )
                 self.assertFalse(backend.gui_build_marker.exists())
                 backend.ensure_image_built(gui=True)
                 backend.ensure_image_built(graphics=True)
-                self.assertEqual(commands, [backend.build_cmd(), backend.build_cmd(gui=True)])
+                self.assertEqual(
+                    [cmd for cmd in commands if cmd[:2] == ["podman", "build"]],
+                    [backend.build_cmd(), backend.build_cmd(gui=True)],
+                )
                 for marker, version in (
                     (backend.build_marker, BASE_IMAGE_VERSION),
                     (backend.gui_build_marker, GUI_IMAGE_VERSION),
@@ -996,10 +1008,54 @@ class PodmanBackendTests(unittest.TestCase):
             )
             backend.ensure_image_built(graphics=True)
             backend.ensure_image_built(gui=True)
-            self.assertEqual(commands, [backend.build_cmd(gui=True)])
+            self.assertEqual(
+                [cmd for cmd in commands if cmd[:2] == ["podman", "build"]],
+                [backend.build_cmd(gui=True)],
+            )
             self.assertEqual(backend.build_marker.read_text(encoding="utf-8"), base_marker)
             marker = json.loads(backend.gui_build_marker.read_text(encoding="utf-8"))
             self.assertEqual(marker["image_version"], GUI_IMAGE_VERSION)
+
+    def test_missing_podman_image_triggers_rebuild_despite_valid_markers(self) -> None:
+        for missing_tag, expected_builds in (
+            (
+                "localhost/agentic-sandbox:base",
+                lambda b: [b.build_cmd(), b.build_cmd(gui=True)],
+            ),
+            (
+                "localhost/agentic-sandbox:gui",
+                lambda b: [b.build_cmd(gui=True)],
+            ),
+        ):
+            with self.subTest(missing_tag=missing_tag), tempfile.TemporaryDirectory() as tmpdir:
+                paths = make_paths(Path(tmpdir))
+                present = {
+                    "localhost/agentic-sandbox:base",
+                    "localhost/agentic-sandbox:gui",
+                } - {missing_tag}
+                commands = []
+
+                def runner(command, **kwargs):
+                    commands.append(command)
+                    if command[:3] == ["podman", "image", "exists"]:
+                        return subprocess.CompletedProcess(
+                            command, 0 if command[3] in present else 1, "", ""
+                        )
+                    if command[:2] == ["podman", "build"]:
+                        present.add(command[command.index("--tag") + 1])
+                    return subprocess.CompletedProcess(command, 0, "", "")
+
+                backend = PodmanBackend(paths, runner=runner)
+                backend.write_build_marker()
+                backend.write_build_marker(gui=True)
+
+                backend.ensure_image_built(gui=True)
+
+                self.assertEqual(
+                    [cmd for cmd in commands if cmd[:2] == ["podman", "build"]],
+                    expected_builds(backend),
+                )
+                self.assertIn(["podman", "image", "exists", missing_tag], commands)
 
     def test_kvm_create_exposes_device_and_preserves_groups(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

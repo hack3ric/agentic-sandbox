@@ -8,7 +8,11 @@ from pathlib import Path
 from unittest.mock import patch
 
 from agentic_sandbox.main import AgenticSandboxError
-from agentic_sandbox.mkosi_backend import MkosiBackend
+from agentic_sandbox.mkosi_backend import (
+    BASE_IMAGE_VERSION,
+    IMAGE_FILENAME,
+    MkosiBackend,
+)
 
 from tests.helpers import make_paths
 
@@ -265,15 +269,55 @@ class WorkspaceTests(unittest.TestCase):
             ):
                 backend.ensure_workspace()
 
-    def test_write_build_marker_records_image_dir(self) -> None:
+    def test_mkosi_image_build_checks_marker_version_and_disk_image(self) -> None:
+        scenarios = (
+            ("valid", {"image_version": BASE_IMAGE_VERSION}, True, False),
+            ("missing_image", {"image_version": BASE_IMAGE_VERSION}, False, True),
+            ("missing_version", {}, True, True),
+            ("outdated_version", {"image_version": BASE_IMAGE_VERSION - 1}, True, True),
+        )
+        for name, marker_data, has_image, expects_build in scenarios:
+            with self.subTest(scenario=name), tempfile.TemporaryDirectory() as tmpdir:
+                paths = make_paths(Path(tmpdir))
+                commands = []
+
+                def runner(command, **kwargs):
+                    commands.append(command)
+                    (paths.image_dir / IMAGE_FILENAME).write_bytes(b"disk")
+                    return subprocess.CompletedProcess(command, 0, "", "")
+
+                backend = MkosiBackend(paths, runner=runner)
+                paths.build_marker.write_text(
+                    json.dumps(marker_data), encoding="utf-8"
+                )
+                if has_image:
+                    (paths.image_dir / IMAGE_FILENAME).write_bytes(b"disk")
+
+                backend.ensure_image_built()
+
+                if expects_build:
+                    self.assertEqual(commands, [backend.mkosi_cmd("-f", "build")])
+                    marker = json.loads(paths.build_marker.read_text(encoding="utf-8"))
+                    self.assertEqual(marker["image_dir"], str(paths.image_dir))
+                    self.assertEqual(marker["image_version"], BASE_IMAGE_VERSION)
+                    self.assertIn("updated_at", marker)
+                else:
+                    self.assertEqual(commands, [])
+
+    def test_failed_mkosi_build_invalidates_marker(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             paths = make_paths(Path(tmpdir))
-            backend = MkosiBackend(paths)
+
+            def runner(command, **kwargs):
+                self.assertFalse(paths.build_marker.exists())
+                raise subprocess.CalledProcessError(1, command)
+
+            backend = MkosiBackend(paths, runner=runner)
             backend.write_build_marker()
 
-            marker = json.loads(paths.build_marker.read_text(encoding="utf-8"))
-            self.assertEqual(marker["image_dir"], str(paths.image_dir))
-            self.assertIn("updated_at", marker)
+            with self.assertRaises(subprocess.CalledProcessError):
+                backend.build_image()
+            self.assertFalse(paths.build_marker.exists())
 
 
 if __name__ == "__main__":

@@ -184,6 +184,13 @@ class Backend(ABC):
         finally:
             spinner.finish()
 
+    def marker_matches_version(self, marker_path: Path, version: int) -> bool:
+        try:
+            marker = json.loads(marker_path.read_text(encoding="utf-8"))
+        except (ValueError, OSError):
+            return False
+        return isinstance(marker, dict) and marker.get("image_version") == version
+
     def write_marker(self, marker_path: Path, **extra: object) -> None:
         payload = {
             "image_dir": str(self.image_dir),
