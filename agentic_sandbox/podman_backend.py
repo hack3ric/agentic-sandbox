@@ -66,6 +66,12 @@ class PodmanBackend(Backend):
             self.require_kvm(identity)
         if graphics and known:
             self.require_graphics(identity)
+        if strip_separator(backend_args) and known:
+            raise self.error_type(
+                f"{identity.machine_name} already exists; "
+                "stop and recreate it to apply backend options "
+                "(stopping removes the container's writable layer)"
+            )
         if not known:
             command = self.create_cmd(
                 identity,

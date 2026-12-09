@@ -23,6 +23,7 @@ from agentic_sandbox.consts import (
     MAX_MACHINE_NAME_LENGTH,
 )
 
+from .backend import strip_separator
 from .mkosi_backend import GUEST_WORK_MOUNT, MkosiBackend
 from .mounts import DirectoryMount, parse_mounts, recorded_mounts
 from .podman_backend import GUI_RUNTIME_DIR, PodmanBackend
@@ -175,6 +176,11 @@ class AgenticSandbox:
         graphics: bool = False,
         mounts: Sequence[str] = (),
     ) -> None:
+        if backend_args and backend_args[0] != "--":
+            raise AgenticSandboxError(
+                f"unexpected argument {backend_args[0]!r}; pass backend options after --"
+            )
+        forwarded_backend_args = strip_separator(backend_args)
         if gui and self.backend_name != "podman":
             raise AgenticSandboxError("--gui is only supported by the podman backend")
         if kvm and self.backend_name != "podman":
@@ -194,6 +200,11 @@ class AgenticSandbox:
         self.ensure_directories()
         self.prune_stale_state(identity)
         if self.backend.is_running(identity):
+            if forwarded_backend_args:
+                raise AgenticSandboxError(
+                    f"{self.display_name(identity)} is already {self.active_status_word()}; "
+                    "stop and recreate it to apply backend options"
+                )
             if directory_mounts:
                 self.backend.require_mounts(identity, directory_mounts)
             if gui:

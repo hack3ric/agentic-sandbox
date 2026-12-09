@@ -7,7 +7,13 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from agentic_sandbox.main import AgenticSandboxError, build_parser, main
+from agentic_sandbox.main import (
+    AgenticSandbox,
+    AgenticSandboxError,
+    build_parser,
+    main,
+    make_backend,
+)
 
 from tests.helpers import make_paths
 
@@ -461,3 +467,63 @@ class MainTests(unittest.TestCase):
             self.assertEqual(
                 selected, [("podman-backend", True, ["--", "--cpus", "2"])]
             )
+
+    def test_create_rejects_extra_arguments_without_separator(self) -> None:
+        for backend in ("mkosi", "podman"):
+            for extra in (["foo"], ["foo", "--cpus", "2"]):
+                with (
+                    self.subTest(backend=backend, extra=extra),
+                    patch("agentic_sandbox.main.Paths.detect"),
+                    patch("agentic_sandbox.main.AgenticSandbox.ensure_directories") as setup,
+                    patch("subprocess.run") as runner,
+                    patch("sys.stderr", io.StringIO()) as stderr,
+                ):
+                    self.assertEqual(main(["-b", backend, "create", *extra]), 1)
+                    setup.assert_not_called()
+                    runner.assert_not_called()
+                    self.assertIn("pass backend options after --", stderr.getvalue())
+
+    def test_create_rejects_backend_args_for_existing_sandbox(self) -> None:
+        for backend_name, running in (
+            ("mkosi", True),
+            ("podman", True),
+            ("podman", False),
+        ):
+            with (
+                self.subTest(backend=backend_name, running=running),
+                tempfile.TemporaryDirectory() as tmpdir,
+            ):
+                root = Path(tmpdir)
+                paths = make_paths(root)
+                commands = []
+
+                def runner(command, **kwargs):
+                    commands.append(command)
+                    if command[:3] == ["systemctl", "--user", "is-active"]:
+                        return subprocess.CompletedProcess(command, 0, "active\n", "")
+                    if command[:3] == ["podman", "container", "exists"]:
+                        return subprocess.CompletedProcess(command, 0, "", "")
+                    if command[:3] == ["podman", "container", "inspect"]:
+                        return subprocess.CompletedProcess(
+                            command, 0, f"{str(running).lower()}\n", ""
+                        )
+                    return subprocess.CompletedProcess(command, 0, "", "")
+
+                backend = make_backend(
+                    backend_name, paths, runner=runner, error_type=AgenticSandboxError
+                )
+                app = AgenticSandbox(paths, root, backend=backend)
+
+                with self.assertRaisesRegex(
+                    AgenticSandboxError, "stop and recreate it to apply backend options"
+                ):
+                    app.create(backend_args=["--", "--example"], wait=False, quiet=True)
+                self.assertFalse(
+                    any(
+                        cmd[0] == "systemd-run"
+                        or cmd[:2] in (["podman", "create"], ["podman", "start"])
+                        for cmd in commands
+                    )
+                )
+                if running:
+                    app.create(backend_args=["--"], wait=False, quiet=True)
