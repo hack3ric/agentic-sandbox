@@ -473,6 +473,8 @@ class PodmanBackendTests(unittest.TestCase):
             cwd.mkdir()
             (paths.home / ".codex").mkdir()
             (paths.home / ".config").mkdir()
+            (paths.home / ".claude").mkdir()
+            (paths.home / ".claude.json").touch()
             (paths.home / ".config" / "opencode").mkdir()
 
             backend = PodmanBackend(paths, runner=lambda command, **kwargs: None)
@@ -490,6 +492,8 @@ class PodmanBackendTests(unittest.TestCase):
 
             self.assertIn(f"{cwd}:{cwd}", mounts)
             self.assertEqual(mounts.count(gemini_mount), 1)
+            self.assertIn(f"{paths.home / '.claude'}:/root/.claude", mounts)
+            self.assertNotIn(f"{paths.home / '.claude.json'}:/root/.claude.json", mounts)
             self.assertIn(
                 f"{paths.home / '.codex'}:/root/.codex",
                 mounts,
@@ -525,13 +529,15 @@ class PodmanBackendTests(unittest.TestCase):
             self.assertIn("sudo", base)
             self.assertIn("ca-certificates", base.split())
             self.assertIn("curl", base.split())
-            self.assertIn("source=install-antigravity.sh,target=/tmp/install-antigravity.sh", base)
-            self.assertIn("sh /tmp/install-antigravity.sh", base)
-            self.assertEqual(
-                (paths.podman_image_dir / "install-antigravity.sh").read_bytes(),
-                (backend.template_dir.parent / "shared/install-antigravity.sh").read_bytes(),
-            )
-            self.assertNotIn("install-antigravity.sh", gui)
+            for script in ("install-antigravity.sh", "install-claude.sh"):
+                self.assertIn(f"source=shared/{script},target=/tmp/{script}", base)
+                self.assertIn(f"sh /tmp/{script}", base)
+                self.assertEqual(
+                    (paths.podman_image_dir / "shared" / script).read_bytes(),
+                    (backend.template_dir.parent / "shared" / script).read_bytes(),
+                )
+                self.assertNotIn(script, gui)
+            self.assertIn("ENV CLAUDE_CONFIG_DIR=/root/.claude", base.splitlines())
             self.assertTrue(gui.startswith(f"FROM {backend.image_tag}\n"))
             for package in (
                 "mesa",

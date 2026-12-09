@@ -13,8 +13,13 @@ RUN pacman-key --init && \
         @PACKAGES@ && \
     pacman -Scc --noconfirm
 
-RUN --mount=type=bind,source=install-antigravity.sh,target=/tmp/install-antigravity.sh \
+RUN --mount=type=bind,source=shared/install-antigravity.sh,target=/tmp/install-antigravity.sh \
     sh /tmp/install-antigravity.sh
+
+RUN --mount=type=bind,source=shared/install-claude.sh,target=/tmp/install-claude.sh \
+    sh /tmp/install-claude.sh
+
+ENV CLAUDE_CONFIG_DIR=/root/.claude
 
 RUN useradd --create-home --shell /bin/bash someone && \
     mkdir -p /etc/sudoers.d && \

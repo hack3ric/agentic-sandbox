@@ -14,7 +14,7 @@ from agentic_sandbox.consts import (
     HOST_PACMAN_MIRRORLIST,
 )
 
-from .backend import Backend
+from .backend import Backend, template_files
 from .mounts import DirectoryMount
 from .spinner import DEFAULT_SPINNER_FRAME_INTERVAL_SECONDS, Spinner
 
@@ -183,7 +183,7 @@ class MkosiBackend(Backend):
         if forwarded and forwarded[0] == "--":
             forwarded = forwarded[1:]
         remote_cwd = shlex.quote(str(cwd))
-        setup = self.remote_workspace_setup(cwd)
+        setup = "export CLAUDE_CONFIG_DIR=/root/.claude && " + self.remote_workspace_setup(cwd)
         if not forwarded:
             return ["-t", f"{setup}cd {remote_cwd} && exec ${{SHELL:-/bin/bash}} -l"]
         remote_command = " ".join(shlex.quote(arg) for arg in forwarded)
@@ -205,9 +205,7 @@ class MkosiBackend(Backend):
         self.paths.image_dir.mkdir(parents=True, exist_ok=True)
 
     def ensure_mkosi_workspace(self, force: bool = False) -> None:
-        for source in sorted(self.paths.template_dir.rglob("*")):
-            if source.is_dir():
-                continue
+        for source in template_files(self.paths.template_dir):
             relative = source.relative_to(self.paths.template_dir)
             if relative.suffix == ".symlink":
                 relative = relative.with_suffix("")

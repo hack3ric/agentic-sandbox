@@ -82,4 +82,5 @@ awk '
 ' "$pacman_conf" >"$pacman_conf.tmp"
 mv "$pacman_conf.tmp" "$pacman_conf"
 
-mkosi-chroot sh < "$SRCDIR/install-antigravity.sh"
+mkosi-chroot sh < "$SRCDIR/shared/install-antigravity.sh"
+mkosi-chroot runuser -u root -- sh < "$SRCDIR/shared/install-claude.sh"

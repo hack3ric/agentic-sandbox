@@ -1,10 +1,18 @@
 from __future__ import annotations
 
+import os
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 from .mounts import DirectoryMount, recorded_mounts
+
+
+def template_files(template_dir: Path) -> Iterator[Path]:
+    for directory, subdirs, files in os.walk(template_dir, followlinks=True):
+        subdirs.sort()
+        for name in sorted(files):
+            yield Path(directory) / name
 
 
 class Backend(ABC):

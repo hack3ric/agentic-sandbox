@@ -22,6 +22,7 @@ class SandboxMountTests(unittest.TestCase):
             cwd.mkdir()
             (paths.home / ".codex").mkdir()
             (paths.home / ".claude").mkdir()
+            (paths.home / ".claude.json").touch()
 
             commands = []
 
@@ -67,6 +68,7 @@ class SandboxMountTests(unittest.TestCase):
             self.assertEqual(runtime_trees.count(gemini_mount), 1)
             self.assertIn(f"{paths.home / '.codex'}:/root/.codex", runtime_trees)
             self.assertIn(f"{paths.home / '.claude'}:/root/.claude", runtime_trees)
+            self.assertNotIn(f"{paths.home / '.claude.json'}:/root/.claude.json", runtime_trees)
             self.assertNotIn(
                 f"{paths.home / '.config/opencode'}:/root/.config/opencode",
                 runtime_trees,
@@ -106,6 +108,7 @@ class SandboxMountTests(unittest.TestCase):
             self.assertEqual(commands[0][-3], "--")
             self.assertEqual(commands[0][-2], "-t")
             remote_command = commands[0][-1]
+            self.assertIn("export CLAUDE_CONFIG_DIR=/root/.claude", remote_command)
             self.assertIn(f"mount --bind {GUEST_WORK_MOUNT} ", remote_command)
             self.assertIn(
                 f"cd {shlex.quote(str(cwd))} && exec ${{SHELL:-/bin/bash}} -l",
@@ -138,13 +141,15 @@ class SandboxMountTests(unittest.TestCase):
             backend.is_running = lambda identity: True
             backend.should_allocate_ssh_tty = lambda: False
 
-            app.exec_in_sandbox(["--", "pwd"])
+            app.exec_in_sandbox(["--", "claude", "review user's changes"])
 
             self.assertEqual(commands[0][-2], "--")
             remote_command = commands[0][-1]
+            self.assertIn("export CLAUDE_CONFIG_DIR=/root/.claude", remote_command)
             self.assertIn(f"mount --bind {GUEST_WORK_MOUNT} ", remote_command)
+            prompt = shlex.quote("review user's changes")
             self.assertTrue(
-                remote_command.endswith(f"cd {shlex.quote(str(cwd))} && exec pwd")
+                remote_command.endswith(f"cd {shlex.quote(str(cwd))} && exec claude {prompt}")
             )
 
     def test_ssh_allocates_tty_for_terminal_command(self) -> None:
