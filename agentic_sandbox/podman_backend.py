@@ -154,6 +154,20 @@ class PodmanBackend(Backend):
         self.run(["podman", "pull", ARCH_LINUX_IMAGE])
         self.build_image()
 
+    def running_names(self) -> set[str]:
+        records = self.list_records(
+            ["podman", "ps", "--filter", "status=running", "--format", "json"]
+        )
+        names: set[str] = set()
+        for record in records:
+            aliases = record.get("Names")
+            if not isinstance(aliases, list) or not all(
+                isinstance(name, str) for name in aliases
+            ):
+                raise self.error_type("expected a Names array of strings from podman ps")
+            names.update(aliases)
+        return names
+
     def is_running(self, identity) -> bool:
         result = self.run(
             [
@@ -600,10 +614,6 @@ class PodmanBackend(Backend):
 
     def should_allocate_tty(self) -> bool:
         return hasattr(sys.stdin, "isatty") and sys.stdin.isatty()
-
-    def run(self, command: Sequence[str], **kwargs):
-        kwargs.setdefault("check", True)
-        return self.runner(list(command), **kwargs)
 
     def make_spinner(self, message: str) -> Spinner:
         spinner = Spinner(

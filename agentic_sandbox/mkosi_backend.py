@@ -141,6 +141,19 @@ class MkosiBackend(Backend):
         self.run(self.mkosi_cmd("-f", "build"))
         self.write_build_marker()
 
+    def running_names(self) -> set[str]:
+        records = self.list_records([
+            "systemctl", "--user", "list-units", "--type=service", "--state=active",
+            "--output=json",
+        ])
+        names: set[str] = set()
+        for record in records:
+            unit = record.get("unit")
+            if not isinstance(unit, str):
+                raise self.error_type("expected a unit name from systemctl list-units")
+            names.add(unit)
+        return names
+
     def is_running(self, identity) -> bool:
         result = self.run(
             ["systemctl", "--user", "is-active", identity.unit_name],
@@ -359,10 +372,6 @@ class MkosiBackend(Backend):
 
     def mkosi_cmd(self, *args: str) -> list[str]:
         return ["mkosi", "--directory", str(self.paths.image_dir), *args]
-
-    def run(self, command: Sequence[str], **kwargs):
-        kwargs.setdefault("check", True)
-        return self.runner(list(command), **kwargs)
 
     def make_spinner(self, message: str) -> Spinner:
         spinner = Spinner(

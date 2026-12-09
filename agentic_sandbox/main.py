@@ -10,7 +10,7 @@ import os
 import string
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -252,6 +252,22 @@ class AgenticSandbox:
         if not command or not command[0]:
             raise AgenticSandboxError("--detached requires a command")
 
+    def list_running(self) -> None:
+        projects = {
+            self.display_name(identity): str(identity.cwd)
+            for identity in self.recorded_identities()
+        }
+        running = self.backend.running_names() if projects else set()
+        rows = [(name, directory) for name, directory in projects.items() if name in running]
+        if not rows:
+            print("no managed sandboxes are running")
+            return
+        rows.sort(key=lambda row: row[1])
+        rows.insert(0, ("NAME", "DIRECTORY"))
+        width = max(len(name) for name, _ in rows)
+        for name, directory in rows:
+            print(f"{name:<{width}}  {directory}")
+
     def stop(
         self,
         all_sandboxes: bool = False,
@@ -325,32 +341,40 @@ class AgenticSandbox:
     def ensure_directories(self) -> None:
         self.paths.state_dir.mkdir(parents=True, exist_ok=True)
 
-    def managed_identities(self) -> list[SandboxIdentity]:
-        identities: list[SandboxIdentity] = []
-        self.paths.state_dir.mkdir(parents=True, exist_ok=True)
+    def recorded_identities(self) -> Iterator[SandboxIdentity]:
         for state_file in sorted(self.paths.state_dir.glob("*.json")):
             identity = self.identity_from_state_file(state_file)
-            if identity is None:
-                continue
+            if identity is not None:
+                yield identity
+
+    def managed_identities(self) -> list[SandboxIdentity]:
+        identities: list[SandboxIdentity] = []
+        self.ensure_directories()
+        for identity in self.recorded_identities():
             if self.backend.is_known(identity):
                 identities.append(identity)
             else:
-                state_file.unlink(missing_ok=True)
+                identity.state_file.unlink(missing_ok=True)
         return identities
 
     def identity_from_state_file(self, state_file: Path) -> SandboxIdentity | None:
         try:
             state = json.loads(state_file.read_text(encoding="utf-8"))
-            cwd = Path(state["cwd"]).resolve()
+            if not isinstance(state, dict):
+                return None
+            if state.get("backend", "mkosi") != self.backend_name:
+                return None
+            directory = state["cwd"]
             sandbox_id = state.get("sandbox_id")
             if sandbox_id is None:
                 sandbox_id = state["vm_id"]
             unit_name = state["unit_name"]
             machine_name = state["machine_name"]
-            backend = state.get("backend", "mkosi")
-        except (OSError, ValueError, KeyError):
-            return None
-        if backend != self.backend_name:
+            fields = (directory, sandbox_id, unit_name, machine_name)
+            if not all(isinstance(value, str) and value for value in fields):
+                return None
+            cwd = Path(directory).resolve()
+        except (OSError, ValueError, KeyError, RuntimeError):
             return None
         return SandboxIdentity(
             cwd=cwd,
@@ -508,6 +532,9 @@ def build_parser() -> argparse.ArgumentParser:
             help="run a command in the background without attaching (podman only)",
         )
         command_parser.add_argument("exec_args", nargs=argparse.REMAINDER)
+    subparsers.add_parser(
+        "list", help="list running managed sandboxes for the selected backend"
+    )
     stop_parser = subparsers.add_parser(
         "stop", help="stop the sandbox for the current directory"
     )
@@ -558,6 +585,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         if args.command == "exec":
             return app.exec_in_sandbox(args.exec_args, detached=args.detached)
+        if args.command == "list":
+            app.list_running()
+            return 0
         if args.command == "stop":
             app.stop(all_sandboxes=args.all, force=args.force)
             return 0

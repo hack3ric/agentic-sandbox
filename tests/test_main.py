@@ -1,4 +1,6 @@
 import io
+import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -12,7 +14,7 @@ from tests.helpers import make_paths
 
 class MainTests(unittest.TestCase):
     def test_parser_requires_backend(self) -> None:
-        for command in ("create", "run", "exec", "stop", "rebuild"):
+        for command in ("create", "run", "exec", "list", "stop", "rebuild"):
             with self.subTest(command=command):
                 stderr = io.StringIO()
                 with (
@@ -23,6 +25,95 @@ class MainTests(unittest.TestCase):
 
                 self.assertEqual(raised.exception.code, 2)
                 self.assertIn("required: -b/--backend", stderr.getvalue())
+
+    def test_list_matches_live_names_to_selected_backend_records(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = make_paths(Path(tmpdir))
+            fixtures = {}
+            for backend in ("podman", "mkosi"):
+                for directory in ("z project", "a", "stopped"):
+                    name = f"{backend}-{directory[0]}"
+                    state = {"cwd": f"/work/{directory}", "machine_name": name,
+                             "unit_name": f"{name}.service"}
+                    if backend == "mkosi":
+                        state["vm_id"] = name
+                    else:
+                        state.update(backend=backend, sandbox_id=name)
+                    fixtures[f"{name}.json"] = json.dumps(state)
+            fixtures.update({"broken.json": "{", "invalid.json": "[]"})
+            for filename, contents in fixtures.items():
+                (paths.state_dir / filename).write_text(contents)
+
+            names = ["podman-z", "mkosi-z", "unmanaged", "mkosi-a", "podman-a"]
+            for backend, program, options, records in (
+                ("podman", "podman", {"ps", "--filter", "status=running", "--format", "json"},
+                 [{"Names": ["alias", name]} for name in names]),
+                ("mkosi", "systemctl", {"--user", "list-units", "--type=service",
+                                        "--state=active", "--output=json"},
+                 [{"unit": f"{name}.service"} for name in names]),
+            ):
+                def runner(command, **kwargs):
+                    self.assertEqual(command[0], program)
+                    self.assertTrue(options.issubset(command))
+                    return subprocess.CompletedProcess(command, 0, json.dumps(records).encode())
+
+                with (
+                    self.subTest(backend=backend),
+                    patch("agentic_sandbox.main.Paths.detect", return_value=paths),
+                    patch("subprocess.run", side_effect=runner) as query,
+                    patch("sys.stdout", io.StringIO()) as stdout,
+                ):
+                    self.assertEqual(main(["-b", backend, "list"]), 0)
+                    query.assert_called_once()
+                    rows = [line.split(maxsplit=1) for line in stdout.getvalue().splitlines()]
+                    suffix = ".service" if backend == "mkosi" else ""
+                    self.assertEqual(rows, [
+                        ["NAME", "DIRECTORY"],
+                        [f"{backend}-a{suffix}", "/work/a"],
+                        [f"{backend}-z{suffix}", "/work/z project"],
+                    ])
+            self.assertEqual({p.name: p.read_text() for p in paths.state_dir.iterdir()}, fixtures)
+
+    def test_list_without_state_skips_runtime_and_leaves_directory_absent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = make_paths(Path(tmpdir))
+            paths.state_dir.rmdir()
+            with (
+                patch("agentic_sandbox.main.Paths.detect", return_value=paths),
+                patch("subprocess.run") as query,
+                patch("sys.stdout", io.StringIO()) as stdout,
+            ):
+                self.assertEqual(main(["-b", "mkosi", "list"]), 0)
+                query.assert_not_called()
+                self.assertEqual(stdout.getvalue(), "no managed sandboxes are running\n")
+                self.assertFalse(paths.state_dir.exists())
+
+    def test_list_distinguishes_empty_and_failed_queries(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = make_paths(Path(tmpdir))
+            state = {"cwd": tmpdir, "vm_id": "vm", "machine_name": "vm", "unit_name": "vm.service"}
+            (paths.state_dir / "vm.json").write_text(json.dumps(state))
+            for code, output, error, expected_status, diagnostic in (
+                (0, b"[]", b"", 0, ""),
+                (1, b"", b"cannot connect to user bus", 1, "cannot connect to user bus"),
+                (0, b"bad output", b"", 1, "invalid JSON"),
+            ):
+                def runner(command, **kwargs):
+                    return subprocess.CompletedProcess(command, code, output, error)
+
+                with (
+                    self.subTest(output=output),
+                    patch("agentic_sandbox.main.Paths.detect", return_value=paths),
+                    patch("subprocess.run", runner),
+                    patch("sys.stdout", io.StringIO()) as stdout,
+                    patch("sys.stderr", io.StringIO()) as stderr,
+                ):
+                    self.assertEqual(main(["-b", "mkosi", "list"]), expected_status)
+                    if expected_status:
+                        self.assertIn(diagnostic, stderr.getvalue())
+                        self.assertEqual(stdout.getvalue(), "")
+                    else:
+                        self.assertEqual(stdout.getvalue(), "no managed sandboxes are running\n")
 
     def test_parser_accepts_explicit_backends(self) -> None:
         for option in ("--backend", "-b"):
