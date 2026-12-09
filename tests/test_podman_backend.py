@@ -305,20 +305,73 @@ class PodmanBackendTests(unittest.TestCase):
             self.assertNotIn("-t", commands[-1])
             self.assertTrue(app.identity_for().state_file.exists())
 
-    def test_detached_exec_rejects_inactive_container(self) -> None:
+    def test_detached_exec_rejects_missing_container(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             paths = make_paths(root)
             commands = []
             backend = self.make_backend(paths, commands)
             app = AgenticSandbox(paths, root, backend=backend)
+            identity = app.identity_for()
 
-            with self.assertRaisesRegex(AgenticSandboxError, "not active"):
+            with self.assertRaisesRegex(
+                AgenticSandboxError, rf"^{identity.machine_name} is not running$"
+            ):
                 app.exec_in_sandbox(["sleep", "10"], detached=True)
 
             self.assertTrue(
-                all(command[:3] == ["podman", "container", "inspect"] for command in commands)
+                all(
+                    command[:3]
+                    in (["podman", "container", "inspect"], ["podman", "container", "exists"])
+                    for command in commands
+                )
             )
+
+    def test_exec_starts_stopped_container_and_waits_before_exec(self) -> None:
+        for detached in (False, True):
+            with self.subTest(detached=detached), tempfile.TemporaryDirectory() as tmpdir:
+                root = Path(tmpdir)
+                paths = make_paths(root)
+                commands = []
+                running = False
+
+                def runner(command, **kwargs):
+                    nonlocal running
+                    commands.append(command)
+                    output = ""
+                    if command[:2] == ["podman", "start"]:
+                        running = True
+                    elif command[:3] == ["podman", "container", "inspect"]:
+                        if command[-2] == "{{.State.Running}}":
+                            output = str(running).lower()
+                    elif command[:2] == ["podman", "exec"]:
+                        return subprocess.CompletedProcess(command, 5, "", "")
+                    return subprocess.CompletedProcess(command, 0, output, "")
+
+                backend = PodmanBackend(
+                    paths, runner=runner, error_type=AgenticSandboxError
+                )
+                backend.should_allocate_tty = lambda: False
+                backend.wait_for_container = lambda identity: commands.append(["wait"])
+                app = AgenticSandbox(paths, root, backend=backend)
+                identity = app.identity_for()
+                app.write_state(identity)
+
+                self.assertEqual(
+                    app.exec_in_sandbox(["--", "true"], detached=detached), 5
+                )
+
+                operations = [
+                    cmd[:2]
+                    for cmd in commands
+                    if cmd[:2] in (["podman", "start"], ["podman", "exec"])
+                    or cmd == ["wait"]
+                ]
+                self.assertEqual(
+                    operations,
+                    [["podman", "start"], ["wait"], ["podman", "exec"]],
+                )
+                self.assertTrue(identity.state_file.exists())
 
     def test_stop_uses_graceful_then_cleanup_and_force_uses_rm_f(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -797,7 +850,11 @@ class PodmanBackendTests(unittest.TestCase):
                 backend.gui_enabled = lambda identity: True
                 backend.is_running = lambda identity, running=running: running
                 identity = AgenticSandbox(paths, root, backend=backend).identity_for()
-                message = "timed out.*GUI display" if running else "not active"
+                message = (
+                    "timed out.*GUI display"
+                    if running
+                    else rf"^{identity.machine_name} is not running;"
+                )
                 with self.assertRaisesRegex(AgenticSandboxError, message):
                     backend.wait_for_container(identity, timeout_seconds=0)
 

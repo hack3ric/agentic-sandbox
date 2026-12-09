@@ -98,8 +98,11 @@ class PodmanBackend(Backend):
         self, identity, cwd: Path, extra_args: Sequence[str], *, detached: bool = False
     ) -> int:
         if not self.is_running(identity):
-            raise self.error_type(f"{identity.unit_name} is not active")
-        if self.gui_enabled(identity):
+            if not self.is_known(identity):
+                raise self.error_type(f"{identity.machine_name} is not running")
+            self.run(["podman", "start", identity.machine_name])
+            self.wait_for_container(identity)
+        elif self.gui_enabled(identity):
             self.wait_for_container(identity)
         return self.run(
             self.exec_cmd(identity, cwd, extra_args, detached=detached)
@@ -514,7 +517,7 @@ class PodmanBackend(Backend):
             ["podman", "exec", identity.machine_name, *probe],
             spinner_message=f"Waiting for {identity.machine_name} to start",
             inactive_message=(
-                f"{identity.unit_name} is not active; "
+                f"{identity.machine_name} is not running; "
                 f"check podman logs {identity.machine_name}"
             ),
             timeout_message=(
