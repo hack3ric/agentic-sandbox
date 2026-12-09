@@ -1,3 +1,4 @@
+import os
 import shutil
 import subprocess
 import tempfile
@@ -6,15 +7,20 @@ from pathlib import Path
 
 
 class WrapperTests(unittest.TestCase):
-    def test_wrapper_resolves_package_outside_repo_root(self) -> None:
+    def test_wrappers_use_launcher_package_even_if_project_has_same_name(self) -> None:
         repo_root = Path(__file__).resolve().parent.parent
 
         with tempfile.TemporaryDirectory() as tmpdir:
+            project_package = Path(tmpdir) / "agentic_sandbox"
+            project_package.mkdir()
+            (project_package / "__init__.py").touch()
+            (Path(tmpdir) / "argparse.py").touch()
             for name in ("agentic-sandbox", "agentic-container", "agentic-vm"):
                 with self.subTest(wrapper=name):
                     result = subprocess.run(
                         [str(repo_root / name), "--help"],
                         cwd=tmpdir,
+                        env={**os.environ, "PYTHONPATH": tmpdir},
                         check=False,
                         capture_output=True,
                         text=True,

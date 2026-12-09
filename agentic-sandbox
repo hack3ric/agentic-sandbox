@@ -1,6 +1,8 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#!/usr/bin/env -S python3 -I
+import sys
+from pathlib import Path
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-export PYTHONPATH="${SCRIPT_DIR}${PYTHONPATH:+:${PYTHONPATH}}"
-exec python3 -m agentic_sandbox.main "$@"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from agentic_sandbox.main import main
+
+raise SystemExit(main())
