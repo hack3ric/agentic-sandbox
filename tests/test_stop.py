@@ -1,16 +1,58 @@
 import contextlib
 import io
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
-from agentic_sandbox.main import AgenticSandbox, Paths
+from agentic_sandbox.main import AgenticSandbox, Paths, make_backend
 
 from tests.helpers import make_paths
 
 
 class StopTests(unittest.TestCase):
+    def test_failed_runtime_cleanup_preserves_state_for_retry(self) -> None:
+        for backend in ("podman", "mkosi"):
+            for force in (False, True):
+                with (
+                    self.subTest(backend=backend, force=force),
+                    tempfile.TemporaryDirectory() as tmpdir,
+                ):
+                    root = Path(tmpdir)
+                    paths = make_paths(root)
+                    fail_cleanup = True
+
+                    def runner(command, *, check, **kwargs):
+                        status, output = 0, ""
+                        if command[:3] == ["systemctl", "--user", "is-active"]:
+                            status, output = 3, "deactivating"
+                        if (
+                            command[:2] == ["podman", "rm"]
+                            or command[:3] == ["systemctl", "--user", "stop"]
+                        ):
+                            status = 1 if fail_cleanup else 0
+                        result = subprocess.CompletedProcess(command, status, output, "")
+                        if check:
+                            result.check_returncode()
+                        return result
+
+                    app = AgenticSandbox(
+                        paths, root, backend=make_backend(backend, paths, runner=runner)
+                    )
+                    identity = app.identity_for()
+                    app.write_state(identity)
+                    original = identity.state_file.read_bytes()
+                    output = io.StringIO()
+                    with contextlib.redirect_stdout(output):
+                        with self.assertRaises(subprocess.CalledProcessError):
+                            app.stop(force=force, timeout_seconds=0)
+                        self.assertEqual(output.getvalue(), "")
+                        self.assertEqual(identity.state_file.read_bytes(), original)
+                        fail_cleanup = False
+                        app.stop(force=force, timeout_seconds=0)
+                    self.assertFalse(identity.state_file.exists())
+
     def write_state(self, paths: Paths, name: str, cwd: Path) -> Path:
         state_file = paths.state_dir / f"{name}.json"
         state_file.write_text(
@@ -120,6 +162,36 @@ class StopTests(unittest.TestCase):
                     "stopped agentic-sandbox-second.service",
                 ],
             )
+
+    def test_stop_all_continues_after_a_removal_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            paths = make_paths(root)
+            first = self.write_backend_state(paths, "first", root / "first", "podman")
+            second = self.write_backend_state(paths, "second", root / "second", "podman")
+
+            def runner(command, *, check, **kwargs):
+                failed = (
+                    command[:2] == ["podman", "rm"]
+                    and command[-1] == "agentic-sandbox-first"
+                )
+                result = subprocess.CompletedProcess(command, 125 if failed else 0)
+                if check:
+                    result.check_returncode()
+                return result
+
+            backend = make_backend("podman", paths, runner=runner)
+            app = AgenticSandbox(paths, root, backend=backend)
+            output = io.StringIO()
+            with (
+                contextlib.redirect_stdout(output),
+                self.assertRaises(subprocess.CalledProcessError) as error,
+            ):
+                app.stop(all_sandboxes=True, force=True)
+            self.assertEqual(error.exception.returncode, 125)
+            self.assertTrue(first.exists())
+            self.assertFalse(second.exists())
+            self.assertEqual(output.getvalue().splitlines(), ["stopped agentic-sandbox-second"])
 
     def test_stop_all_prunes_stale_state_and_reports_no_running_vms(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

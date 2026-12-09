@@ -155,13 +155,18 @@ class MkosiBackend(Backend):
         return names
 
     def is_running(self, identity) -> bool:
+        return self.unit_active_state(identity) == "active"
+
+    def unit_active_state(self, identity) -> str | None:
         result = self.run(
             ["systemctl", "--user", "is-active", identity.unit_name],
             check=False,
             capture_output=True,
             text=True,
         )
-        return result.returncode == 0 and (result.stdout or "").strip() == "active"
+        if result.returncode in (0, 3, 4):
+            return (result.stdout or "").strip() or None
+        return None
 
     def is_known(self, identity) -> bool:
         result = self.run(
@@ -329,10 +334,11 @@ class MkosiBackend(Backend):
         remaining = max(timeout_seconds, 0.0)
         spinner = self.make_spinner(f"Waiting for {identity.machine_name} to power off")
         while True:
-            if not self.is_running(identity):
+            state = self.unit_active_state(identity)
+            if state in {"inactive", "failed", "unknown"}:
                 spinner.finish()
                 return True
-            if remaining <= 0:
+            if state is None or remaining <= 0:
                 spinner.finish()
                 return False
             sleep_duration = min(poll_interval_seconds, remaining)
@@ -340,10 +346,8 @@ class MkosiBackend(Backend):
             remaining -= sleep_duration
 
     def force_stop_unit(self, identity) -> None:
-        stop_result = self.run(
-            ["systemctl", "--user", "stop", identity.unit_name], check=False
-        )
-        if stop_result.returncode != 0 or self.is_unit_failed(identity.unit_name):
+        self.run(["systemctl", "--user", "stop", identity.unit_name])
+        if self.is_unit_failed(identity.unit_name):
             self.run(
                 ["systemctl", "--user", "reset-failed", identity.unit_name],
                 check=False,

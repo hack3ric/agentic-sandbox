@@ -599,7 +599,7 @@ class PodmanBackend(Backend):
         if force:
             command.extend(["-f", "-t", "0"])
         command.append(identity.machine_name)
-        self.run(command, check=False, capture_output=True, text=True)
+        self.run(command, stdout=subprocess.DEVNULL)
 
     def write_build_marker(self, gui: bool = False) -> None:
         marker_path = self.gui_build_marker if gui else self.build_marker

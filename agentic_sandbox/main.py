@@ -302,19 +302,26 @@ class AgenticSandbox:
         poll_interval_seconds: float = DEFAULT_STOP_POLL_INTERVAL_SECONDS,
     ) -> None:
         stopped_any = False
+        cleanup_error = None
         for identity in self.managed_identities():
-            unit_exists = self.stop_identity(
-                identity,
-                force=force,
-                timeout_seconds=timeout_seconds,
-                poll_interval_seconds=poll_interval_seconds,
-            )
+            try:
+                unit_exists = self.stop_identity(
+                    identity,
+                    force=force,
+                    timeout_seconds=timeout_seconds,
+                    poll_interval_seconds=poll_interval_seconds,
+                )
+            except subprocess.CalledProcessError as exc:
+                cleanup_error = exc
+                continue
             stopped_any = stopped_any or unit_exists
             print(
                 f"stopped {self.display_name(identity)}"
                 if unit_exists
                 else f"{self.display_name(identity)} was not running"
             )
+        if cleanup_error is not None:
+            raise cleanup_error
         if not stopped_any:
             print("no managed sandboxes were running")
 
@@ -536,7 +543,10 @@ def build_parser() -> argparse.ArgumentParser:
         "list", help="list running managed sandboxes for the selected backend"
     )
     stop_parser = subparsers.add_parser(
-        "stop", help="stop the sandbox for the current directory"
+        "stop",
+        help="stop the sandbox for the current directory",
+        description="Stop the sandbox for the current directory. If runtime cleanup "
+        "fails, its state is retained so you can retry.",
     )
     stop_parser.add_argument(
         "-f",
