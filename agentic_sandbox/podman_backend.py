@@ -2,24 +2,23 @@ from __future__ import annotations
 
 import json
 import os
-import shlex
 import subprocess
-import sys
-import time
 from collections.abc import Sequence
 from pathlib import Path
-from typing import TextIO
 
 from agentic_sandbox.consts import (
-    HOST_BIND_MOUNTS,
     HOST_PACMAN_MIRRORLIST,
     PODMAN_GUI_PACKAGES,
     PODMAN_PACKAGES,
 )
 
-from .backend import Backend, template_files
+from .backend import (
+    Backend,
+    shell_exec_command,
+    strip_separator,
+    write_text_if_changed,
+)
 from .mounts import DirectoryMount
-from .spinner import DEFAULT_SPINNER_FRAME_INTERVAL_SECONDS, Spinner
 
 DEFAULT_BOOT_TIMEOUT_SECONDS = 30.0
 DEFAULT_BOOT_POLL_INTERVAL_SECONDS = 1.0
@@ -40,32 +39,13 @@ NVIDIA_VENDOR_ID = 0x10DE
 
 class PodmanBackend(Backend):
     name = "podman"
+    gui_build_marker: Path
 
-    def __init__(
-        self,
-        paths,
-        runner=None,
-        sleeper=None,
-        status_stream: TextIO | None = None,
-        spinner_enabled: bool | None = None,
-        spinner_frame_interval_seconds: float = DEFAULT_SPINNER_FRAME_INTERVAL_SECONDS,
-        error_type: type[RuntimeError] = RuntimeError,
-    ):
-        self.paths = paths
+    def init_paths(self, paths) -> None:
         self.image_dir = paths.podman_image_dir
         self.template_dir = paths.podman_template_dir
         self.build_marker = paths.podman_build_marker
         self.gui_build_marker = self.image_dir / ".gui-image-built.json"
-        self.runner = runner or subprocess.run
-        self.sleeper = sleeper or time.sleep
-        self.status_stream = status_stream or sys.stderr
-        self.spinner_enabled = (
-            spinner_enabled
-            if spinner_enabled is not None
-            else hasattr(self.status_stream, "isatty") and self.status_stream.isatty()
-        )
-        self.spinner_frame_interval_seconds = spinner_frame_interval_seconds
-        self.error_type = error_type
 
     def create(
         self,
@@ -203,9 +183,7 @@ class PodmanBackend(Backend):
         graphics: bool = False,
         mounts: Sequence[DirectoryMount] = (),
     ) -> list[str]:
-        forwarded = list(backend_args)
-        if forwarded and forwarded[0] == "--":
-            forwarded = forwarded[1:]
+        forwarded = strip_separator(backend_args)
         options = self.gui_args() if gui else []
         if kvm:
             options.extend(self.kvm_args())
@@ -428,9 +406,7 @@ class PodmanBackend(Backend):
     def exec_cmd(
         self, identity, cwd: Path, extra_args: Sequence[str], *, detached: bool = False
     ) -> list[str]:
-        forwarded = list(extra_args)
-        if forwarded and forwarded[0] == "--":
-            forwarded = forwarded[1:]
+        forwarded = strip_separator(extra_args)
         if detached and (not forwarded or not forwarded[0]):
             raise self.error_type("--detached requires a command")
         allocate_tty = not detached and (not forwarded or self.should_allocate_tty())
@@ -446,32 +422,13 @@ class PodmanBackend(Backend):
             if allocate_tty:
                 command.append("-t")
         command.append(identity.machine_name)
-        if not forwarded:
-            command.extend(
-                [
-                    "/bin/sh",
-                    "-lc",
-                    f"cd {shlex.quote(str(cwd))} && exec ${{SHELL:-/bin/bash}} -l",
-                ]
-            )
-            return command
-        remote_command = " ".join(shlex.quote(arg) for arg in forwarded)
-        command.extend(
-            ["/bin/sh", "-lc", f"cd {shlex.quote(str(cwd))} && exec {remote_command}"]
-        )
+        command.extend(["/bin/sh", "-lc", shell_exec_command(cwd, forwarded)])
         return command
 
     def mount_args(
         self, cwd: Path, mounts: Sequence[DirectoryMount] = ()
     ) -> list[str]:
-        args = ["--volume", f"{cwd}:{cwd}"]
-        for relative in HOST_BIND_MOUNTS:
-            source = self.paths.home / relative
-            if source.exists():
-                args.extend(["--volume", f"{source}:{Path('/root') / relative}"])
-        for mount in mounts:
-            args.extend(["--volume", str(mount)])
-        return args
+        return self.bind_mount_args("--volume", cwd, cwd, mounts)
 
     @property
     def image_tag(self) -> str:
@@ -494,30 +451,6 @@ class PodmanBackend(Backend):
             str(self.image_dir),
         ]
 
-    def ensure_image_dir(self) -> None:
-        self.image_dir.mkdir(parents=True, exist_ok=True)
-
-    def ensure_workspace(self, force: bool = False) -> None:
-        for source in template_files(self.template_dir):
-            relative = source.relative_to(self.template_dir)
-            if relative.suffix == ".in":
-                relative = relative.with_suffix("")
-                content = self.render_template(source)
-            else:
-                content = source.read_text(encoding="utf-8")
-            target = self.image_dir / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            if (
-                force
-                or not target.exists()
-                or target.read_text(encoding="utf-8") != content
-            ):
-                target.write_text(content, encoding="utf-8")
-            source_mode = source.stat().st_mode & 0o777
-            if target.stat().st_mode & 0o777 != source_mode:
-                target.chmod(source_mode)
-        self.sync_host_mirrorlist(force=force)
-
     def render_template(self, source: Path) -> str:
         template = source.read_text(encoding="utf-8")
         template = template.replace("@BASE_IMAGE@", self.image_tag)
@@ -528,13 +461,9 @@ class PodmanBackend(Backend):
         content = ""
         if HOST_PACMAN_MIRRORLIST.exists():
             content = HOST_PACMAN_MIRRORLIST.read_text(encoding="utf-8")
-        target = self.image_dir / "host-mirrorlist"
-        if (
-            force
-            or not target.exists()
-            or target.read_text(encoding="utf-8") != content
-        ):
-            target.write_text(content, encoding="utf-8")
+        write_text_if_changed(
+            self.image_dir / "host-mirrorlist", content, force=force
+        )
 
     def ensure_image_built(self, gui: bool = False, graphics: bool = False) -> None:
         if not self.image_is_built():
@@ -567,32 +496,22 @@ class PodmanBackend(Backend):
     ) -> None:
         gui = self.gui_enabled(identity)
         probe = ["timeout", "2", "xdpyinfo"] if gui else ["true"]
-        deadline = time.monotonic() + timeout_seconds
-        spinner = self.make_spinner(f"Waiting for {identity.machine_name} to start")
-        try:
-            while True:
-                if not self.is_running(identity):
-                    raise self.error_type(
-                        f"{identity.unit_name} is not active; "
-                        f"check podman logs {identity.machine_name}"
-                    )
-                result = self.run(
-                    ["podman", "exec", identity.machine_name, *probe],
-                    check=False,
-                    capture_output=True,
-                    text=True,
-                )
-                if result.returncode == 0:
-                    return
-                if time.monotonic() >= deadline:
-                    target = "GUI display" if gui else "container"
-                    raise self.error_type(
-                        f"timed out waiting for {identity.machine_name} {target}; "
-                        f"check podman logs {identity.machine_name}"
-                    )
-                self.sleeper(poll_interval_seconds)
-        finally:
-            spinner.finish()
+        target = "GUI display" if gui else "container"
+        self.wait_for_probe(
+            identity,
+            ["podman", "exec", identity.machine_name, *probe],
+            spinner_message=f"Waiting for {identity.machine_name} to start",
+            inactive_message=(
+                f"{identity.unit_name} is not active; "
+                f"check podman logs {identity.machine_name}"
+            ),
+            timeout_message=(
+                f"timed out waiting for {identity.machine_name} {target}; "
+                f"check podman logs {identity.machine_name}"
+            ),
+            timeout_seconds=timeout_seconds,
+            poll_interval_seconds=poll_interval_seconds,
+        )
 
     def remove_container(self, identity, force: bool) -> None:
         command = ["podman", "rm"]
@@ -602,25 +521,7 @@ class PodmanBackend(Backend):
         self.run(command, stdout=subprocess.DEVNULL)
 
     def write_build_marker(self, gui: bool = False) -> None:
-        marker_path = self.gui_build_marker if gui else self.build_marker
-        payload = {
-            "image_dir": str(self.image_dir),
-            "image_version": GUI_IMAGE_VERSION if gui else BASE_IMAGE_VERSION,
-            "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        }
-        marker_path.write_text(
-            json.dumps(payload, indent=2) + "\n", encoding="utf-8"
+        self.write_marker(
+            self.gui_build_marker if gui else self.build_marker,
+            image_version=GUI_IMAGE_VERSION if gui else BASE_IMAGE_VERSION,
         )
-
-    def should_allocate_tty(self) -> bool:
-        return hasattr(sys.stdin, "isatty") and sys.stdin.isatty()
-
-    def make_spinner(self, message: str) -> Spinner:
-        spinner = Spinner(
-            self.status_stream,
-            message,
-            self.spinner_frame_interval_seconds,
-        )
-        if self.spinner_enabled:
-            spinner.start()
-        return spinner

@@ -51,13 +51,12 @@ class MountTests(unittest.TestCase):
 
         backend_class = MkosiBackend if backend_name == "mkosi" else PodmanBackend
         backend = backend_class(paths, runner=runner, error_type=AgenticSandboxError)
+        backend.ensure_workspace = lambda force=False: None
         if backend_name == "mkosi":
-            backend.ensure_mkosi_workspace = lambda force=False: None
             backend.ensure_ssh_credentials = lambda: None
             backend.ensure_image_built = lambda: commands.append(["build"])
             backend.wait_for_machine = lambda identity: commands.append(["wait"])
         else:
-            backend.ensure_workspace = lambda force=False: None
             backend.ensure_image_built = lambda **kwargs: commands.append(["build"])
             backend.wait_for_container = lambda identity: commands.append(["wait"])
         return AgenticSandbox(paths, cwd, backend=backend), commands, runtime

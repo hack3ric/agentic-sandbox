@@ -41,7 +41,7 @@ class SandboxMountTests(unittest.TestCase):
             app.prune_stale_state = lambda identity: None
             app.write_state = lambda identity, mounts=None: None
             backend.is_running = lambda identity: False
-            backend.ensure_mkosi_workspace = lambda force=False: None
+            backend.ensure_workspace = lambda force=False: None
             backend.ensure_ssh_credentials = lambda: None
             backend.ensure_image_built = lambda: None
             backend.wait_for_machine = lambda identity: commands.append(
@@ -139,7 +139,7 @@ class SandboxMountTests(unittest.TestCase):
             app = AgenticSandbox(paths, cwd, backend=backend)
             app.prune_stale_state = lambda identity: None
             backend.is_running = lambda identity: True
-            backend.should_allocate_ssh_tty = lambda: False
+            backend.should_allocate_tty = lambda: False
 
             app.exec_in_sandbox(["--", "claude", "review user's changes"])
 
@@ -174,7 +174,7 @@ class SandboxMountTests(unittest.TestCase):
             app = AgenticSandbox(paths, cwd, backend=backend)
             app.prune_stale_state = lambda identity: None
             backend.is_running = lambda identity: True
-            backend.should_allocate_ssh_tty = lambda: True
+            backend.should_allocate_tty = lambda: True
 
             app.exec_in_sandbox(["--", "codex"])
 

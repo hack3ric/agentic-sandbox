@@ -1,22 +1,18 @@
 from __future__ import annotations
 
 import shlex
-import subprocess
-import sys
-import time
 from collections.abc import Sequence
 from pathlib import Path
-from typing import TextIO
 
-from agentic_sandbox.consts import (
-    DEFAULT_PACKAGES,
-    HOST_BIND_MOUNTS,
-    HOST_PACMAN_MIRRORLIST,
+from agentic_sandbox.consts import DEFAULT_PACKAGES, HOST_PACMAN_MIRRORLIST
+
+from .backend import (
+    Backend,
+    shell_exec_command,
+    strip_separator,
+    write_text_if_changed,
 )
-
-from .backend import Backend, template_files
 from .mounts import DirectoryMount
-from .spinner import DEFAULT_SPINNER_FRAME_INTERVAL_SECONDS, Spinner
 
 DEFAULT_RUNTIME_SIZE = "32G"
 DEFAULT_BOOT_TIMEOUT_SECONDS = 60.0
@@ -31,28 +27,6 @@ GUEST_WORK_MOUNT = Path("/mnt/work")
 class MkosiBackend(Backend):
     name = "mkosi"
 
-    def __init__(
-        self,
-        paths,
-        runner=None,
-        sleeper=None,
-        status_stream: TextIO | None = None,
-        spinner_enabled: bool | None = None,
-        spinner_frame_interval_seconds: float = DEFAULT_SPINNER_FRAME_INTERVAL_SECONDS,
-        error_type: type[RuntimeError] = RuntimeError,
-    ):
-        self.paths = paths
-        self.runner = runner or subprocess.run
-        self.sleeper = sleeper or time.sleep
-        self.status_stream = status_stream or sys.stderr
-        self.spinner_enabled = (
-            spinner_enabled
-            if spinner_enabled is not None
-            else hasattr(self.status_stream, "isatty") and self.status_stream.isatty()
-        )
-        self.spinner_frame_interval_seconds = spinner_frame_interval_seconds
-        self.error_type = error_type
-
     def create(
         self,
         identity,
@@ -62,12 +36,10 @@ class MkosiBackend(Backend):
         mounts: Sequence[DirectoryMount] = (),
     ) -> None:
         self.ensure_image_dir()
-        self.ensure_mkosi_workspace()
+        self.ensure_workspace()
         self.ensure_ssh_credentials()
         self.ensure_image_built()
-        forwarded = list(backend_args)
-        if forwarded and forwarded[0] == "--":
-            forwarded = forwarded[1:]
+        forwarded = strip_separator(backend_args)
         command = [
             *self.mkosi_cmd(
                 "--vmm=qemu",
@@ -95,7 +67,7 @@ class MkosiBackend(Backend):
                 "--collect",
                 "--service-type=exec",
                 "--working-directory",
-                str(self.paths.image_dir),
+                str(self.image_dir),
                 *command,
             ]
         )
@@ -136,7 +108,7 @@ class MkosiBackend(Backend):
 
     def rebuild(self) -> None:
         self.ensure_image_dir()
-        self.ensure_mkosi_workspace(force=True)
+        self.ensure_workspace(force=True)
         self.ensure_ssh_credentials()
         self.run(self.mkosi_cmd("-f", "build"))
         self.write_build_marker()
@@ -182,32 +154,20 @@ class MkosiBackend(Backend):
     def runtime_tree_args(
         self, cwd: Path, mounts: Sequence[DirectoryMount] = ()
     ) -> list[str]:
-        args = ["--runtime-tree", f"{cwd}:{GUEST_WORK_MOUNT}"]
-        for relative in HOST_BIND_MOUNTS:
-            source = self.paths.home / relative
-            if source.exists():
-                args.extend(["--runtime-tree", f"{source}:{Path('/root') / relative}"])
-        for mount in mounts:
-            args.extend(["--runtime-tree", str(mount)])
-        return args
-
-    def should_allocate_ssh_tty(self) -> bool:
-        return hasattr(sys.stdin, "isatty") and sys.stdin.isatty()
+        return self.bind_mount_args("--runtime-tree", cwd, GUEST_WORK_MOUNT, mounts)
 
     def ssh_remote_args(
         self, identity, cwd: Path, extra_args: Sequence[str]
     ) -> list[str]:
-        forwarded = list(extra_args)
-        if forwarded and forwarded[0] == "--":
-            forwarded = forwarded[1:]
-        remote_cwd = shlex.quote(str(cwd))
-        setup = "export CLAUDE_CONFIG_DIR=/root/.claude && " + self.remote_workspace_setup(cwd)
-        if not forwarded:
-            return ["-t", f"{setup}cd {remote_cwd} && exec ${{SHELL:-/bin/bash}} -l"]
-        remote_command = " ".join(shlex.quote(arg) for arg in forwarded)
-        if self.should_allocate_ssh_tty():
-            return ["-t", f"{setup}cd {remote_cwd} && exec {remote_command}"]
-        return [f"{setup}cd {remote_cwd} && exec {remote_command}"]
+        forwarded = strip_separator(extra_args)
+        setup = (
+            "export CLAUDE_CONFIG_DIR=/root/.claude && "
+            + self.remote_workspace_setup(cwd)
+        )
+        remote_script = shell_exec_command(cwd, forwarded, prefix=setup)
+        if not forwarded or self.should_allocate_tty():
+            return ["-t", remote_script]
+        return [remote_script]
 
     def remote_workspace_setup(self, cwd: Path) -> str:
         remote_cwd = shlex.quote(str(cwd))
@@ -219,43 +179,6 @@ class MkosiBackend(Backend):
             f"fi && "
         )
 
-    def ensure_image_dir(self) -> None:
-        self.paths.image_dir.mkdir(parents=True, exist_ok=True)
-
-    def ensure_mkosi_workspace(self, force: bool = False) -> None:
-        for source in template_files(self.paths.template_dir):
-            relative = source.relative_to(self.paths.template_dir)
-            if relative.suffix == ".symlink":
-                relative = relative.with_suffix("")
-                symlink_target = source.read_text(encoding="utf-8").strip()
-                target = self.paths.image_dir / relative
-                target.parent.mkdir(parents=True, exist_ok=True)
-                if (
-                    force
-                    or not target.is_symlink()
-                    or target.readlink() != Path(symlink_target)
-                ):
-                    target.unlink(missing_ok=True)
-                    target.symlink_to(symlink_target)
-                continue
-            if relative.suffix == ".in":
-                relative = relative.with_suffix("")
-                content = self.render_template(source)
-            else:
-                content = source.read_text(encoding="utf-8")
-            target = self.paths.image_dir / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            if (
-                force
-                or not target.exists()
-                or target.read_text(encoding="utf-8") != content
-            ):
-                target.write_text(content, encoding="utf-8")
-            source_mode = source.stat().st_mode & 0o777
-            if target.stat().st_mode & 0o777 != source_mode:
-                target.chmod(source_mode)
-        self.sync_host_mirrorlist(force=force)
-
     def sync_host_mirrorlist(self, force: bool = False) -> None:
         if not HOST_PACMAN_MIRRORLIST.exists():
             raise self.error_type(
@@ -263,28 +186,21 @@ class MkosiBackend(Backend):
             )
         content = HOST_PACMAN_MIRRORLIST.read_text(encoding="utf-8")
         for relative in HOST_MIRRORLIST_TARGETS:
-            target = self.paths.image_dir / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            if (
-                force
-                or not target.exists()
-                or target.read_text(encoding="utf-8") != content
-            ):
-                target.write_text(content, encoding="utf-8")
+            write_text_if_changed(self.image_dir / relative, content, force=force)
 
     def render_template(self, source: Path) -> str:
         template = source.read_text(encoding="utf-8")
         return template.replace("@PACKAGES@", ",".join(DEFAULT_PACKAGES))
 
     def ensure_ssh_credentials(self) -> None:
-        key = self.paths.image_dir / "mkosi.key"
-        crt = self.paths.image_dir / "mkosi.crt"
+        key = self.image_dir / "mkosi.key"
+        crt = self.image_dir / "mkosi.crt"
         if key.exists() and crt.exists():
             return
-        self.run(["mkosi", "--directory", str(self.paths.image_dir), "genkey"])
+        self.run(self.mkosi_cmd("genkey"))
 
     def ensure_image_built(self) -> None:
-        if self.paths.build_marker.exists():
+        if self.build_marker.exists():
             return
         self.run(self.mkosi_cmd("build"))
         self.write_build_marker()
@@ -295,27 +211,17 @@ class MkosiBackend(Backend):
         timeout_seconds: float = DEFAULT_BOOT_TIMEOUT_SECONDS,
         poll_interval_seconds: float = DEFAULT_BOOT_POLL_INTERVAL_SECONDS,
     ) -> None:
-        deadline = time.monotonic() + timeout_seconds
-        spinner = self.make_spinner(f"Waiting for {identity.machine_name} to boot")
-        while True:
-            if not self.is_running(identity):
-                spinner.finish()
-                raise self.error_type(f"{identity.unit_name} is not active")
-            result = self.run(
-                self.mkosi_cmd("--machine", identity.machine_name, "ssh", "--", "true"),
-                check=False,
-                capture_output=True,
-                text=True,
-            )
-            if result.returncode == 0:
-                spinner.finish()
-                return
-            if time.monotonic() >= deadline:
-                spinner.finish()
-                raise self.error_type(
-                    f"timed out waiting for {identity.machine_name} to become reachable"
-                )
-            self.sleeper(poll_interval_seconds)
+        self.wait_for_probe(
+            identity,
+            self.mkosi_cmd("--machine", identity.machine_name, "ssh", "--", "true"),
+            spinner_message=f"Waiting for {identity.machine_name} to boot",
+            inactive_message=f"{identity.unit_name} is not active",
+            timeout_message=(
+                f"timed out waiting for {identity.machine_name} to become reachable"
+            ),
+            timeout_seconds=timeout_seconds,
+            poll_interval_seconds=poll_interval_seconds,
+        )
 
     def request_graceful_stop(self, identity) -> None:
         self.run(
@@ -363,26 +269,7 @@ class MkosiBackend(Backend):
         return result.returncode == 0 and (result.stdout or "").strip() == "failed"
 
     def write_build_marker(self) -> None:
-        import json
-        from datetime import datetime, timezone
-
-        payload = {
-            "image_dir": str(self.paths.image_dir),
-            "updated_at": datetime.now(timezone.utc).isoformat(),
-        }
-        self.paths.build_marker.write_text(
-            json.dumps(payload, indent=2) + "\n", encoding="utf-8"
-        )
+        self.write_marker(self.build_marker)
 
     def mkosi_cmd(self, *args: str) -> list[str]:
-        return ["mkosi", "--directory", str(self.paths.image_dir), *args]
-
-    def make_spinner(self, message: str) -> Spinner:
-        spinner = Spinner(
-            self.status_stream,
-            message,
-            self.spinner_frame_interval_seconds,
-        )
-        if self.spinner_enabled:
-            spinner.start()
-        return spinner
+        return ["mkosi", "--directory", str(self.image_dir), *args]

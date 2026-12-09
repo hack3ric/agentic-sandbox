@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import tempfile
@@ -123,7 +124,7 @@ class WorkspaceTests(unittest.TestCase):
             with patch(
                 "agentic_sandbox.mkosi_backend.HOST_PACMAN_MIRRORLIST", host_mirrorlist
             ):
-                backend.ensure_mkosi_workspace()
+                backend.ensure_workspace()
 
             self.assertIn(
                 "archlinux-keyring",
@@ -167,7 +168,7 @@ class WorkspaceTests(unittest.TestCase):
             mirrorlist = Path(tmpdir) / "mirrorlist"
             mirrorlist.touch()
             with patch("agentic_sandbox.mkosi_backend.HOST_PACMAN_MIRRORLIST", mirrorlist):
-                MkosiBackend(paths).ensure_mkosi_workspace()
+                MkosiBackend(paths).ensure_workspace()
             root = Path(tmpdir) / "image root"
             (root / "etc").mkdir(parents=True)
             (root / "etc/pacman.conf").write_text("[options]\n", encoding="utf-8")
@@ -242,7 +243,7 @@ class WorkspaceTests(unittest.TestCase):
             with patch(
                 "agentic_sandbox.mkosi_backend.HOST_PACMAN_MIRRORLIST", host_mirrorlist
             ):
-                backend.ensure_mkosi_workspace()
+                backend.ensure_workspace()
 
             target = paths.image_dir / "mask.service"
             self.assertTrue(target.is_symlink())
@@ -262,7 +263,17 @@ class WorkspaceTests(unittest.TestCase):
                 patch("agentic_sandbox.mkosi_backend.HOST_PACMAN_MIRRORLIST", missing),
                 self.assertRaises(AgenticSandboxError),
             ):
-                backend.ensure_mkosi_workspace()
+                backend.ensure_workspace()
+
+    def test_write_build_marker_records_image_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = make_paths(Path(tmpdir))
+            backend = MkosiBackend(paths)
+            backend.write_build_marker()
+
+            marker = json.loads(paths.build_marker.read_text(encoding="utf-8"))
+            self.assertEqual(marker["image_dir"], str(paths.image_dir))
+            self.assertIn("updated_at", marker)
 
 
 if __name__ == "__main__":

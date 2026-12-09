@@ -7,9 +7,11 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-from agentic_sandbox.main import Paths, main
+from agentic_sandbox.main import AgenticSandbox, AgenticSandboxError, Paths, main
 from agentic_sandbox.mkosi_backend import MkosiBackend
 from agentic_sandbox.podman_backend import PodmanBackend
+
+from tests.helpers import make_paths
 
 
 class TerminalOutput(io.StringIO):
@@ -69,3 +71,60 @@ class QuietTests(unittest.TestCase):
                             if command == "run":
                                 self.assertIn("command output\n", stdout.getvalue())
                                 self.assertIn("command error\n", stderr.getvalue())
+
+    def test_mkosi_wait_retries_reports_failures_and_clears_spinner(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            paths = make_paths(root)
+            identity = AgenticSandbox(paths, root).identity_for()
+            probes = 0
+            sleeps = []
+
+            def retry_runner(command, **kwargs):
+                nonlocal probes
+                if command[:3] == ["systemctl", "--user", "is-active"]:
+                    return subprocess.CompletedProcess(command, 0, "active\n", "")
+                probes += 1
+                return subprocess.CompletedProcess(
+                    command, 1 if probes == 1 else 0, "", ""
+                )
+
+            stream = TerminalOutput()
+            backend = MkosiBackend(
+                paths,
+                runner=retry_runner,
+                sleeper=sleeps.append,
+                status_stream=stream,
+                error_type=AgenticSandboxError,
+            )
+            backend.wait_for_machine(identity)
+            self.assertEqual(probes, 2)
+            self.assertEqual(sleeps, [1.0])
+            self.assertTrue(stream.getvalue().endswith("\r"))
+
+            for active, expected in (
+                (False, "is not active"),
+                (True, "timed out waiting"),
+            ):
+                with self.subTest(active=active):
+                    stream = TerminalOutput()
+
+                    def fail_runner(command, **kwargs):
+                        if command[:3] == ["systemctl", "--user", "is-active"]:
+                            return subprocess.CompletedProcess(
+                                command,
+                                0 if active else 3,
+                                "active\n" if active else "inactive\n",
+                                "",
+                            )
+                        return subprocess.CompletedProcess(command, 1, "", "")
+
+                    backend = MkosiBackend(
+                        paths,
+                        runner=fail_runner,
+                        status_stream=stream,
+                        error_type=AgenticSandboxError,
+                    )
+                    with self.assertRaisesRegex(AgenticSandboxError, expected):
+                        backend.wait_for_machine(identity, timeout_seconds=0)
+                    self.assertTrue(stream.getvalue().endswith("\r"))
