@@ -81,3 +81,5 @@ awk '
     }
 ' "$pacman_conf" >"$pacman_conf.tmp"
 mv "$pacman_conf.tmp" "$pacman_conf"
+
+mkosi-chroot sh < "$SRCDIR/install-antigravity.sh"

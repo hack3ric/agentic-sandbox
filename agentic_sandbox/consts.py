@@ -10,8 +10,10 @@ DEFAULT_PACKAGES = [
     "archlinux-keyring",
     "base",
     "base-devel",
+    "ca-certificates",
     "clang",
     "cmake",
+    "curl",
     "gdb",
     "git",
     "linux",
@@ -64,6 +66,7 @@ HOST_BIND_MOUNTS = (
     Path(".config/opencode"),
     Path(".codex"),
     Path(".claude"),
+    Path(".gemini"),
 )
 
 HOST_PACMAN_MIRRORLIST = Path("/etc/pacman.d/mirrorlist")

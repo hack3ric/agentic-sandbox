@@ -1,2 +1,3 @@
 recursive-include agentic_sandbox/mkosi *
 recursive-include agentic_sandbox/podman *
+recursive-include agentic_sandbox/shared *

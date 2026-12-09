@@ -12,6 +12,22 @@ from tests.helpers import make_paths
 
 
 class WorkspaceTests(unittest.TestCase):
+    def test_mkosi_config_enables_network_and_installer_prerequisites(self) -> None:
+        template = (
+            Path(__file__).resolve().parents[1]
+            / "agentic_sandbox" / "mkosi" / "mkosi.conf.in"
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            backend = MkosiBackend(make_paths(Path(tmpdir)))
+            config = backend.render_template(template)
+            self.assertIn("[Build]\nWithNetwork=yes", config)
+            packages = next(
+                line.removeprefix("Packages=").split(",")
+                for line in config.splitlines() if line.startswith("Packages=")
+            )
+            self.assertIn("ca-certificates", packages)
+            self.assertIn("curl", packages)
+
     def test_workspace_stages_mirrorlist_and_preserves_script_mode(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
@@ -132,11 +148,15 @@ class WorkspaceTests(unittest.TestCase):
             fakeroot = bin_dir / "fakeroot"
             fakeroot.write_text('#!/bin/sh\nexec "$@"\n', encoding="utf-8")
             fakeroot.chmod(0o755)
+            chroot = bin_dir / "mkosi-chroot"
+            chroot.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            chroot.chmod(0o755)
             result = subprocess.run(
                 ["sh", str(postinst)],
                 env={
                     **os.environ,
                     "BUILDROOT": str(root),
+                    "SRCDIR": str(postinst.parent),
                     "PATH": f"{bin_dir}:{os.environ.get('PATH', os.defpath)}",
                     "TEST_KEYRING_CALLS": str(calls_file),
                 },

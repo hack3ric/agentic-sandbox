@@ -13,6 +13,8 @@ RUN pacman-key --init && \
         @PACKAGES@ && \
     pacman -Scc --noconfirm
 
+RUN --mount=type=bind,source=install-antigravity.sh,target=/tmp/install-antigravity.sh \
+    sh /tmp/install-antigravity.sh
 
 RUN useradd --create-home --shell /bin/bash someone && \
     mkdir -p /etc/sudoers.d && \

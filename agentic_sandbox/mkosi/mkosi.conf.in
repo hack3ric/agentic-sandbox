@@ -7,3 +7,6 @@ Format=disk
 [Content]
 Packages=@PACKAGES@
 Bootable=yes
+
+[Build]
+WithNetwork=yes

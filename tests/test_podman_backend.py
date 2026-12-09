@@ -517,6 +517,15 @@ class PodmanBackendTests(unittest.TestCase):
             )
             self.assertIn("archlinux-keyring", base)
             self.assertIn("sudo", base)
+            self.assertIn("ca-certificates", base.split())
+            self.assertIn("curl", base.split())
+            self.assertIn("source=install-antigravity.sh,target=/tmp/install-antigravity.sh", base)
+            self.assertIn("sh /tmp/install-antigravity.sh", base)
+            self.assertEqual(
+                (paths.podman_image_dir / "install-antigravity.sh").read_bytes(),
+                (backend.template_dir.parent / "shared/install-antigravity.sh").read_bytes(),
+            )
+            self.assertNotIn("install-antigravity.sh", gui)
             self.assertTrue(gui.startswith(f"FROM {backend.image_tag}\n"))
             for package in (
                 "mesa",
@@ -713,6 +722,23 @@ class PodmanBackendTests(unittest.TestCase):
             self.assertEqual(marker["image_version"], BASE_IMAGE_VERSION)
             gui_marker = json.loads(backend.gui_build_marker.read_text(encoding="utf-8"))
             self.assertEqual(gui_marker["image_version"], GUI_IMAGE_VERSION)
+
+    def test_outdated_base_rebuilds_and_invalidates_current_gui_image(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = make_paths(Path(tmpdir))
+            commands = []
+            backend = self.make_backend(paths, commands)
+            backend.build_marker.write_text(
+                json.dumps({"image_version": BASE_IMAGE_VERSION - 1}), encoding="utf-8"
+            )
+            backend.write_build_marker(gui=True)
+
+            backend.ensure_image_built()
+            self.assertEqual(commands, [backend.build_cmd()])
+            self.assertFalse(backend.gui_build_marker.exists())
+            backend.ensure_image_built(gui=True)
+            backend.ensure_image_built(gui=True)
+            self.assertEqual(commands, [backend.build_cmd(), backend.build_cmd(gui=True)])
 
     def test_gui_wait_retries_until_xwayland_accepts_connections(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
