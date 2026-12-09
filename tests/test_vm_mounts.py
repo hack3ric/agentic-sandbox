@@ -15,7 +15,7 @@ class SandboxMountTests(unittest.TestCase):
     def test_create_mounts_workspace_at_fixed_guest_path_and_adds_host_bind_mounts(
         self,
     ) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="mount test ") as tmpdir:
             root = Path(tmpdir)
             paths = make_paths(root)
             cwd = root / "project"
@@ -47,6 +47,11 @@ class SandboxMountTests(unittest.TestCase):
                 ["wait", identity.machine_name]
             )
 
+            gemini = paths.home / ".gemini"
+            gemini_mount = f"{gemini}:/root/.gemini"
+            self.assertNotIn(gemini_mount, backend.runtime_tree_args(cwd))
+            self.assertFalse(gemini.exists())
+            gemini.mkdir()
             with contextlib.redirect_stdout(io.StringIO()):
                 app.create(backend_args=["--", "--qemu-smp", "4"])
 
@@ -59,6 +64,7 @@ class SandboxMountTests(unittest.TestCase):
                 if value == "--runtime-tree"
             ]
             self.assertIn(f"{cwd}:{GUEST_WORK_MOUNT}", runtime_trees)
+            self.assertEqual(runtime_trees.count(gemini_mount), 1)
             self.assertIn(f"{paths.home / '.codex'}:/root/.codex", runtime_trees)
             self.assertIn(f"{paths.home / '.claude'}:/root/.claude", runtime_trees)
             self.assertNotIn(

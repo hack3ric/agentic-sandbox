@@ -28,6 +28,53 @@ class WorkspaceTests(unittest.TestCase):
             self.assertIn("ca-certificates", packages)
             self.assertIn("curl", packages)
 
+    def test_shared_installer_propagates_failures_and_cleans_up(self) -> None:
+        package = Path(__file__).resolve().parents[1] / "agentic_sandbox"
+        script = package / "shared/install-antigravity.sh"
+        for download_status, install_status in ((0, 0), (22, 0), (0, 1)):
+            with (
+                self.subTest(download=download_status, install=install_status),
+                tempfile.TemporaryDirectory(prefix="antigravity build ") as tmpdir,
+            ):
+                root = Path(tmpdir)
+                downloads = root / "downloads"
+                downloads.mkdir()
+                curl = root / "curl"
+                curl.write_text(
+                    '#!/bin/sh\nset -eu\n'
+                    'printf "%s\\n" "$@" > download-args\n'
+                    'while [ "$1" != "-o" ]; do shift; done\n'
+                    'cp fake-installer "$2"\n'
+                    'exit "$DOWNLOAD_STATUS"\n',
+                    encoding="utf-8",
+                )
+                curl.chmod(0o755)
+                (root / "fake-installer").write_text(
+                    'printf "%s\\n" "$@" > install-args\nexit "$INSTALL_STATUS"\n',
+                    encoding="utf-8",
+                )
+                result = subprocess.run(
+                    ["sh", str(script)], cwd=root, capture_output=True, text=True,
+                    env={
+                        **os.environ,
+                        "PATH": f"{root}:{os.defpath}",
+                        "TMPDIR": str(downloads),
+                        "DOWNLOAD_STATUS": str(download_status),
+                        "INSTALL_STATUS": str(install_status),
+                    },
+                )
+                self.assertEqual(result.returncode, download_status or install_status, result.stderr)
+                self.assertIn(
+                    "https://antigravity.google/cli/install.sh",
+                    (root / "download-args").read_text().splitlines(),
+                )
+                self.assertEqual(list(downloads.iterdir()), [])
+                args = root / "install-args"
+                if download_status:
+                    self.assertFalse(args.exists())
+                else:
+                    self.assertEqual(args.read_text().splitlines(), ["--dir", "/usr/local/bin"])
+
     def test_workspace_stages_mirrorlist_and_preserves_script_mode(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
@@ -44,25 +91,6 @@ class WorkspaceTests(unittest.TestCase):
             repart.parent.mkdir(parents=True, exist_ok=True)
             repart.write_text(
                 "[Partition]\nType=root\nGrowFileSystem=yes\n",
-                encoding="utf-8",
-            )
-            sysusers = (
-                paths.template_dir
-                / "mkosi.extra/usr/lib/sysusers.d/agentic-sandbox.conf"
-            )
-            sysusers.parent.mkdir(parents=True, exist_ok=True)
-            sysusers.write_text(
-                'u someone - "Agentic Sandbox User" /home/someone /bin/bash\n'
-                "m someone wheel\n",
-                encoding="utf-8",
-            )
-            tmpfiles = (
-                paths.template_dir
-                / "mkosi.extra/usr/lib/tmpfiles.d/agentic-sandbox.conf"
-            )
-            tmpfiles.parent.mkdir(parents=True, exist_ok=True)
-            tmpfiles.write_text(
-                "d /home/someone 0755 someone someone -\n",
                 encoding="utf-8",
             )
             host_mirrorlist = root / "mirrorlist"
@@ -111,23 +139,8 @@ class WorkspaceTests(unittest.TestCase):
                 ).read_text(encoding="utf-8"),
                 "[Partition]\nType=root\nGrowFileSystem=yes\n",
             )
-            self.assertEqual(
-                (
-                    paths.image_dir
-                    / "mkosi.extra/usr/lib/sysusers.d/agentic-sandbox.conf"
-                ).read_text(encoding="utf-8"),
-                'u someone - "Agentic Sandbox User" /home/someone /bin/bash\n'
-                "m someone wheel\n",
-            )
-            self.assertEqual(
-                (
-                    paths.image_dir
-                    / "mkosi.extra/usr/lib/tmpfiles.d/agentic-sandbox.conf"
-                ).read_text(encoding="utf-8"),
-                "d /home/someone 0755 someone someone -\n",
-            )
 
-    def test_postinst_initializes_keyring_and_writes_sudoers(self) -> None:
+    def test_postinst_configures_guest_and_runs_shared_installer(self) -> None:
         postinst = (
             Path(__file__).resolve().parents[1]
             / "agentic_sandbox" / "mkosi" / "mkosi.postinst"
@@ -149,7 +162,7 @@ class WorkspaceTests(unittest.TestCase):
             fakeroot.write_text('#!/bin/sh\nexec "$@"\n', encoding="utf-8")
             fakeroot.chmod(0o755)
             chroot = bin_dir / "mkosi-chroot"
-            chroot.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            chroot.write_text('#!/bin/sh\ncat > "$BUILDROOT/chroot-script"\n', encoding="utf-8")
             chroot.chmod(0o755)
             result = subprocess.run(
                 ["sh", str(postinst)],
@@ -165,6 +178,10 @@ class WorkspaceTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(result.returncode, 0, msg=result.stderr)
+            self.assertEqual(
+                (root / "chroot-script").read_bytes(),
+                (postinst.parent.parent / "shared/install-antigravity.sh").read_bytes(),
+            )
             keyring = root / "etc/pacman.d/gnupg"
             self.assertTrue(keyring.is_dir())
             self.assertEqual(

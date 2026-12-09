@@ -466,7 +466,7 @@ class PodmanBackendTests(unittest.TestCase):
                 self.assertEqual(backend.image_is_built(), gui)
 
     def test_mount_args_include_workspace_and_existing_optional_mounts(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="mount test ") as tmpdir:
             root = Path(tmpdir)
             paths = make_paths(root)
             cwd = root / "project"
@@ -476,6 +476,11 @@ class PodmanBackendTests(unittest.TestCase):
             (paths.home / ".config" / "opencode").mkdir()
 
             backend = PodmanBackend(paths, runner=lambda command, **kwargs: None)
+            gemini = paths.home / ".gemini"
+            gemini_mount = f"{gemini}:/root/.gemini"
+            self.assertNotIn(gemini_mount, backend.mount_args(cwd))
+            self.assertFalse(gemini.exists())
+            gemini.mkdir()
             mount_args = backend.mount_args(cwd)
             mounts = [
                 mount_args[index + 1]
@@ -484,6 +489,7 @@ class PodmanBackendTests(unittest.TestCase):
             ]
 
             self.assertIn(f"{cwd}:{cwd}", mounts)
+            self.assertEqual(mounts.count(gemini_mount), 1)
             self.assertIn(
                 f"{paths.home / '.codex'}:/root/.codex",
                 mounts,
@@ -703,42 +709,29 @@ class PodmanBackendTests(unittest.TestCase):
             self.assertEqual(commands, [])
             self.assertTrue(app.identity_for().state_file.exists())
 
-    def test_legacy_image_migrates_to_base_then_builds_gui_on_demand(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            paths = make_paths(Path(tmpdir))
-            commands = []
-            backend = self.make_backend(paths, commands)
-            paths.podman_build_marker.write_text(
-                json.dumps({"gui_version": 1, "graphics_version": 1}), encoding="utf-8"
-            )
-            backend.ensure_image_built()
-            self.assertEqual(commands, [backend.build_cmd()])
-            self.assertFalse(backend.gui_build_marker.exists())
-            backend.ensure_image_built(gui=True)
-            backend.ensure_image_built(graphics=True)
-            backend.ensure_image_built()
-            self.assertEqual(commands, [backend.build_cmd(), backend.build_cmd(gui=True)])
-            marker = json.loads(paths.podman_build_marker.read_text(encoding="utf-8"))
-            self.assertEqual(marker["image_version"], BASE_IMAGE_VERSION)
-            gui_marker = json.loads(backend.gui_build_marker.read_text(encoding="utf-8"))
-            self.assertEqual(gui_marker["image_version"], GUI_IMAGE_VERSION)
+    def test_stale_base_markers_rebuild_base_then_gui_on_demand(self) -> None:
+        for stale_marker in (
+            {"gui_version": 1, "graphics_version": 1},
+            {"image_version": BASE_IMAGE_VERSION - 1},
+        ):
+            with self.subTest(marker=stale_marker), tempfile.TemporaryDirectory() as tmpdir:
+                paths = make_paths(Path(tmpdir))
+                commands = []
+                backend = self.make_backend(paths, commands)
+                backend.build_marker.write_text(json.dumps(stale_marker), encoding="utf-8")
+                backend.write_build_marker(gui=True)
 
-    def test_outdated_base_rebuilds_and_invalidates_current_gui_image(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            paths = make_paths(Path(tmpdir))
-            commands = []
-            backend = self.make_backend(paths, commands)
-            backend.build_marker.write_text(
-                json.dumps({"image_version": BASE_IMAGE_VERSION - 1}), encoding="utf-8"
-            )
-            backend.write_build_marker(gui=True)
-
-            backend.ensure_image_built()
-            self.assertEqual(commands, [backend.build_cmd()])
-            self.assertFalse(backend.gui_build_marker.exists())
-            backend.ensure_image_built(gui=True)
-            backend.ensure_image_built(gui=True)
-            self.assertEqual(commands, [backend.build_cmd(), backend.build_cmd(gui=True)])
+                backend.ensure_image_built()
+                self.assertEqual(commands, [backend.build_cmd()])
+                self.assertFalse(backend.gui_build_marker.exists())
+                backend.ensure_image_built(gui=True)
+                backend.ensure_image_built(graphics=True)
+                self.assertEqual(commands, [backend.build_cmd(), backend.build_cmd(gui=True)])
+                for marker, version in (
+                    (backend.build_marker, BASE_IMAGE_VERSION),
+                    (backend.gui_build_marker, GUI_IMAGE_VERSION),
+                ):
+                    self.assertEqual(json.loads(marker.read_text())["image_version"], version)
 
     def test_gui_wait_retries_until_xwayland_accepts_connections(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

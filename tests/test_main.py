@@ -158,125 +158,47 @@ class MainTests(unittest.TestCase):
                         main(["-b", backend_name, "create", "--no-wait", "-q"]), 0
                     )
 
-    def test_parser_collects_create_backend_args_after_separator(self) -> None:
-        args = build_parser().parse_args(
-            ["--backend", "podman", "create", "--wait", "--", "--cpus", "2"]
-        )
-
-        self.assertEqual(args.backend, "podman")
-        self.assertTrue(args.wait)
-        self.assertEqual(args.backend_args, ["--", "--cpus", "2"])
-
-    def test_gui_is_a_create_option_only(self) -> None:
-        args = build_parser().parse_args(
-            ["--backend", "podman", "create", "--gui", "--wait"]
-        )
-        self.assertTrue(args.gui)
-        self.assertTrue(args.wait)
-        for command in ("run", "exec"):
-            with self.subTest(command=command):
-                with patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
-                    build_parser().parse_args(["-b", "podman", command, "--gui"])
-                args = build_parser().parse_args(
-                    ["-b", "podman", command, "--", "example", "--gui"]
-                )
-                self.assertEqual(args.exec_args, ["--", "example", "--gui"])
-
-    def test_gui_rejects_mkosi_before_calling_backend(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            stderr = io.StringIO()
+    def test_podman_create_forwards_each_feature_independently(self) -> None:
+        features = ("gui", "kvm", "graphics")
+        for selected in (None, *features):
             with (
-                patch(
-                    "agentic_sandbox.main.Paths.detect",
-                    return_value=make_paths(Path(tmpdir)),
-                ),
-                patch("agentic_sandbox.mkosi_backend.MkosiBackend.create") as create,
-                patch("sys.stderr", stderr),
+                self.subTest(selected=selected),
+                patch("agentic_sandbox.main.Paths.detect"),
+                patch("agentic_sandbox.main.make_backend"),
+                patch("agentic_sandbox.main.AgenticSandbox.create") as create,
             ):
-                result = main(["-b", "mkosi", "create", "--gui"])
-            self.assertEqual(result, 1)
-            create.assert_not_called()
-            self.assertIn(
-                "--gui is only supported by the podman backend", stderr.getvalue()
-            )
+                argv = ["-b", "podman", "create"]
+                if selected:
+                    argv.append(f"--{selected}")
+                self.assertEqual(main(argv), 0)
+                create.assert_called_once()
+                for feature in features:
+                    self.assertEqual(create.call_args.kwargs[feature], feature == selected)
 
-    def test_main_passes_gui_to_create(self) -> None:
-        with (
-            patch("agentic_sandbox.main.Paths.detect"),
-            patch("agentic_sandbox.main.make_backend"),
-            patch("agentic_sandbox.main.AgenticSandbox.create") as create,
-        ):
-            result = main(["-b", "podman", "create", "--gui", "--wait", "-q"])
-        self.assertEqual(result, 0)
-        create.assert_called_once_with(
-            wait=True, backend_args=[], quiet=True, gui=True, kvm=False, graphics=False,
-            mounts=[],
-        )
+    def test_run_and_exec_only_accept_create_features_as_command_arguments(self) -> None:
+        parser = build_parser()
+        for option in ("--gui", "--kvm", "--graphics"):
+            for command in ("run", "exec"):
+                with self.subTest(option=option, command=command):
+                    argv = ["-b", "podman", command]
+                    with patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+                        parser.parse_args([*argv, option])
+                    forwarded = ["--", "example", option]
+                    self.assertEqual(parser.parse_args([*argv, *forwarded]).exec_args, forwarded)
 
-    def test_kvm_is_a_create_option_only(self) -> None:
-        with (
-            patch("agentic_sandbox.main.Paths.detect"),
-            patch("agentic_sandbox.main.make_backend"),
-            patch("agentic_sandbox.main.AgenticSandbox.create") as create,
-        ):
-            self.assertEqual(main(["-b", "podman", "create", "--kvm"]), 0)
-        create.assert_called_once_with(
-            wait=True, backend_args=[], quiet=False, gui=False, kvm=True, graphics=False,
-            mounts=[],
-        )
-        self.assertFalse(build_parser().parse_args(["-b", "podman", "create"]).kvm)
-        with patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
-            build_parser().parse_args(["-b", "podman", "run", "--kvm"])
-
-    def test_kvm_rejects_mkosi_before_calling_backend(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            stderr = io.StringIO()
+    def test_mkosi_rejects_podman_features_before_setup(self) -> None:
+        for option in ("--gui", "--kvm", "--graphics"):
             with (
-                patch(
-                    "agentic_sandbox.main.Paths.detect",
-                    return_value=make_paths(Path(tmpdir)),
-                ),
+                self.subTest(option=option),
+                patch("agentic_sandbox.main.Paths.detect"),
+                patch("agentic_sandbox.main.AgenticSandbox.ensure_directories") as setup,
                 patch("agentic_sandbox.mkosi_backend.MkosiBackend.create") as create,
-                patch("sys.stderr", stderr),
+                patch("sys.stderr", io.StringIO()) as stderr,
             ):
-                self.assertEqual(main(["-b", "mkosi", "create", "--kvm"]), 1)
-            create.assert_not_called()
-            self.assertIn(
-                "--kvm is only supported by the podman backend", stderr.getvalue()
-            )
-
-    def test_graphics_is_an_independent_create_option(self) -> None:
-        with (
-            patch("agentic_sandbox.main.Paths.detect"),
-            patch("agentic_sandbox.main.make_backend"),
-            patch("agentic_sandbox.main.AgenticSandbox.create") as create,
-        ):
-            self.assertEqual(main(["-b", "podman", "create", "--graphics"]), 0)
-        create.assert_called_once_with(
-            wait=True, backend_args=[], quiet=False, gui=False, kvm=False, graphics=True,
-            mounts=[],
-        )
-        self.assertFalse(
-            build_parser().parse_args(["-b", "podman", "create"]).graphics
-        )
-        for command in ("run", "exec"):
-            with self.subTest(command=command):
-                with patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
-                    build_parser().parse_args(["-b", "podman", command, "--graphics"])
-
-    def test_graphics_rejects_mkosi_before_lifecycle_operations(self) -> None:
-        with (
-            patch("agentic_sandbox.main.Paths.detect"),
-            patch("agentic_sandbox.main.AgenticSandbox.ensure_directories") as setup,
-            patch("agentic_sandbox.mkosi_backend.MkosiBackend.create") as create,
-            patch("sys.stderr", io.StringIO()) as stderr,
-        ):
-            self.assertEqual(main(["-b", "mkosi", "create", "--graphics"]), 1)
-        setup.assert_not_called()
-        create.assert_not_called()
-        self.assertIn(
-            "--graphics is only supported by the podman backend", stderr.getvalue()
-        )
+                self.assertEqual(main(["-b", "mkosi", "create", option]), 1)
+                setup.assert_not_called()
+                create.assert_not_called()
+                self.assertIn(f"{option} is only supported by the podman backend", stderr.getvalue())
 
     def test_parser_accepts_quiet_aliases(self) -> None:
         for command in ("create", "run"):

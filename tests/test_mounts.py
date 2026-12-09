@@ -158,30 +158,6 @@ class MountTests(unittest.TestCase):
                         self.assertFalse(runtime["known"])
                         self.assertFalse(app.identity_for().state_file.exists())
 
-    def test_gemini_mount_is_shared_only_when_host_directory_exists(self) -> None:
-        for backend_name in ("mkosi", "podman"):
-            for present in (False, True):
-                with (
-                    self.subTest(backend=backend_name, present=present),
-                    tempfile.TemporaryDirectory(prefix="antigravity mounts ") as tmpdir,
-                ):
-                    app, commands, _ = self.make_app(Path(tmpdir), backend_name)
-                    source = app.paths.home / ".gemini"
-                    if present:
-                        (source / "antigravity-cli").mkdir(parents=True)
-                        (source / "config").mkdir()
-                    app.create(quiet=True)
-                    prefix = ["systemd-run"] if backend_name == "mkosi" else ["podman", "create"]
-                    command = next(cmd for cmd in commands if cmd[:len(prefix)] == prefix)
-                    flag = "--runtime-tree" if backend_name == "mkosi" else "--volume"
-                    mounts = [
-                        command[index + 1]
-                        for index, value in enumerate(command)
-                        if value == flag
-                    ]
-                    self.assertEqual(mounts.count(f"{source}:/root/.gemini"), int(present))
-                    self.assertEqual(source.exists(), present)
-
     def test_main_reports_mount_errors_without_traceback(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             paths = make_paths(Path(tmpdir))
