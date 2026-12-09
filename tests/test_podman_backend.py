@@ -19,6 +19,7 @@ from agentic_sandbox.podman_backend import (
     GUI_WAYLAND_DISPLAY,
     KVM_DEVICE,
     KVM_LABEL,
+    STRICT_LABEL,
     PodmanBackend,
 )
 
@@ -737,7 +738,7 @@ class PodmanBackendTests(unittest.TestCase):
                     )
 
     def test_feature_request_rejects_existing_container_without_feature(self) -> None:
-        for feature in ("gui", "graphics", "kvm"):
+        for feature in ("gui", "graphics", "kvm", "strict"):
             for running in (False, True):
                 with (
                     self.subTest(feature=feature, running=running),
@@ -1123,6 +1124,61 @@ class PodmanBackendTests(unittest.TestCase):
                     expected_builds(backend),
                 )
                 self.assertIn(["podman", "image", "exists", missing_tag], commands)
+
+    def test_strict_create_uses_overlay_mounts_and_preserves_strict_state(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            paths = make_paths(root)
+            cwd = root / "project"
+            cwd.mkdir()
+            (paths.home / ".claude").mkdir()
+            (paths.home / ".codex").mkdir()
+            (paths.home / ".gemini").touch()
+            commands = []
+            running = False
+            known = False
+
+            def runner(command, **kwargs):
+                nonlocal running, known
+                commands.append(command)
+                output = ""
+                status = 0
+                if command[:3] == ["podman", "container", "exists"]:
+                    status = 0 if known else 1
+                elif command[:2] == ["podman", "create"]:
+                    known = True
+                elif command[:2] == ["podman", "start"]:
+                    running = True
+                elif command[:3] == ["podman", "container", "inspect"]:
+                    if command[-2] == "{{.State.Running}}":
+                        output = str(running).lower()
+                    elif STRICT_LABEL in command[-2]:
+                        output = "enabled"
+                return subprocess.CompletedProcess(command, status, output, "")
+
+            backend = PodmanBackend(paths, runner=runner, error_type=AgenticSandboxError)
+            backend.ensure_workspace = lambda force=False: None
+            backend.ensure_image_built = lambda **kwargs: None
+            backend.wait_for_container = lambda identity: None
+            app = AgenticSandbox(paths, cwd, backend=backend)
+
+            app.create(strict=True, quiet=True)
+            create_cmd = next(cmd for cmd in commands if cmd[:2] == ["podman", "create"])
+            volumes = [
+                create_cmd[i + 1]
+                for i, value in enumerate(create_cmd)
+                if value == "--volume"
+            ]
+            self.assertIn(f"{cwd}:{cwd}", volumes)
+            self.assertIn(f"{paths.home / '.claude'}:/root/.claude:O", volumes)
+            self.assertIn(f"{paths.home / '.codex'}:/root/.codex:O", volumes)
+            self.assertFalse(any(".gemini" in volume for volume in volumes))
+            self.assertIn(f"{STRICT_LABEL}=enabled", create_cmd)
+            self.assertTrue(json.loads(app.identity_for().state_file.read_text())["strict"])
+
+            running = False
+            app.create(quiet=True)
+            self.assertTrue(json.loads(app.identity_for().state_file.read_text())["strict"])
 
     def test_kvm_create_exposes_device_and_preserves_groups(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

@@ -442,6 +442,7 @@ class MainTests(unittest.TestCase):
                     graphics=False,
                     mounts=(),
                     allow_unsafe_cwd=False,
+                    strict=False,
                 ):
                     selected.append((self.backend, wait, list(backend_args)))
 
@@ -607,3 +608,23 @@ class MainTests(unittest.TestCase):
                     ("exec", ["--", "true"]),
                 ],
             )
+
+    def test_create_forwards_strict_for_both_backends(self) -> None:
+        for backend in ("mkosi", "podman"):
+            with (
+                self.subTest(backend=backend),
+                patch("agentic_sandbox.main.Paths.detect"),
+                patch("agentic_sandbox.main.make_backend"),
+                patch("agentic_sandbox.main.AgenticSandbox.create") as create,
+            ):
+                self.assertEqual(main(["-b", backend, "create", "--strict"]), 0)
+                self.assertTrue(create.call_args.kwargs["strict"])
+        parser = build_parser()
+        for option in ("--strict", "--allow-unsafe-cwd"):
+            for command in ("run", "exec"):
+                with (
+                    self.subTest(option=option, command=command),
+                    patch("sys.stderr", io.StringIO()),
+                    self.assertRaises(SystemExit),
+                ):
+                    parser.parse_args(["-b", "podman", command, option])

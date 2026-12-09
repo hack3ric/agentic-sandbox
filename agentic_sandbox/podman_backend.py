@@ -31,6 +31,7 @@ GUI_X_DISPLAY = ":0"
 KVM_DEVICE = Path("/dev/kvm")
 KVM_LABEL = "io.agentic-sandbox.kvm"
 GRAPHICS_LABEL = "io.agentic-sandbox.graphics"
+STRICT_LABEL = "io.agentic-sandbox.strict"
 DRI_DEVICE_DIR = Path("/dev/dri")
 DRM_SYSFS_DIR = Path("/sys/class/drm")
 NVIDIA_VENDOR_ID = 0x10DE
@@ -56,6 +57,7 @@ class PodmanBackend(Backend):
         kvm: bool = False,
         graphics: bool = False,
         mounts: Sequence[DirectoryMount] = (),
+        strict: bool = False,
     ) -> None:
         known = self.is_known(identity)
         if mounts and known:
@@ -66,6 +68,8 @@ class PodmanBackend(Backend):
             self.require_kvm(identity)
         if graphics and known:
             self.require_graphics(identity)
+        if strict and known:
+            self.require_strict(identity)
         if strip_separator(backend_args) and known:
             raise self.error_type(
                 f"{identity.machine_name} already exists; "
@@ -81,6 +85,7 @@ class PodmanBackend(Backend):
                 kvm=kvm,
                 graphics=graphics,
                 mounts=mounts,
+                strict=strict,
             )
             self.ensure_image_dir()
             self.ensure_workspace()
@@ -190,6 +195,7 @@ class PodmanBackend(Backend):
         kvm: bool = False,
         graphics: bool = False,
         mounts: Sequence[DirectoryMount] = (),
+        strict: bool = False,
     ) -> list[str]:
         forwarded = strip_separator(backend_args)
         options = self.gui_args() if gui else []
@@ -197,6 +203,8 @@ class PodmanBackend(Backend):
             options.extend(self.kvm_args())
         if graphics:
             options.extend(self.graphics_args())
+        if strict:
+            options.extend(["--label", f"{STRICT_LABEL}=enabled"])
         if kvm or graphics:
             options.extend(["--group-add", "keep-groups"])
         entrypoint = (
@@ -224,7 +232,7 @@ class PodmanBackend(Backend):
             identity.machine_name,
             "--workdir",
             str(cwd),
-            *self.mount_args(cwd, mounts),
+            *self.mount_args(cwd, mounts, strict=strict),
             *options,
             *forwarded,
             self.gui_image_tag if gui or graphics else self.image_tag,
@@ -411,6 +419,29 @@ class PodmanBackend(Backend):
                 "(stopping removes the container's writable layer)"
             )
 
+    def strict_enabled(self, identity) -> bool:
+        result = self.run(
+            [
+                "podman",
+                "container",
+                "inspect",
+                "--format",
+                '{{ index .Config.Labels "' + STRICT_LABEL + '" }}',
+                identity.machine_name,
+            ],
+            capture_output=True,
+            text=True,
+        )
+        return (result.stdout or "").strip() == "enabled"
+
+    def require_strict(self, identity) -> None:
+        if not self.strict_enabled(identity):
+            raise self.error_type(
+                f"{identity.machine_name} was created without --strict; "
+                "stop and recreate it with create --strict "
+                "(stopping removes the container's writable layer)"
+            )
+
     def exec_cmd(
         self, identity, cwd: Path, extra_args: Sequence[str], *, detached: bool = False
     ) -> list[str]:
@@ -434,9 +465,20 @@ class PodmanBackend(Backend):
         return command
 
     def mount_args(
-        self, cwd: Path, mounts: Sequence[DirectoryMount] = ()
+        self,
+        cwd: Path,
+        mounts: Sequence[DirectoryMount] = (),
+        *,
+        strict: bool = False,
     ) -> list[str]:
-        return self.bind_mount_args("--volume", cwd, cwd, mounts)
+        return self.bind_mount_args(
+            "--volume",
+            cwd,
+            cwd,
+            mounts,
+            host_bind_suffix=":O" if strict else "",
+            require_dir=strict,
+        )
 
     @property
     def image_tag(self) -> str:

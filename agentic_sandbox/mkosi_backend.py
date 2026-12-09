@@ -4,10 +4,15 @@ import shlex
 from collections.abc import Sequence
 from pathlib import Path
 
-from agentic_sandbox.consts import DEFAULT_PACKAGES, HOST_PACMAN_MIRRORLIST
+from agentic_sandbox.consts import (
+    DEFAULT_PACKAGES,
+    HOST_BIND_MOUNTS,
+    HOST_PACMAN_MIRRORLIST,
+)
 
 from .backend import (
     Backend,
+    recorded_strict,
     shell_exec_command,
     strip_separator,
     write_text_if_changed,
@@ -24,6 +29,8 @@ HOST_MIRRORLIST_TARGETS = (
     Path("mkosi.extra/etc/pacman.d/mirrorlist"),
 )
 GUEST_WORK_MOUNT = Path("/mnt/work")
+GUEST_STRICT_CONFIG_MOUNT = Path("/run/agentic-sandbox-host-config")
+GUEST_STRICT_OVERLAY_DIR = Path("/var/tmp/agentic-sandbox-strict")
 
 
 class MkosiBackend(Backend):
@@ -36,6 +43,7 @@ class MkosiBackend(Backend):
         wait: bool = True,
         backend_args: Sequence[str] = (),
         mounts: Sequence[DirectoryMount] = (),
+        strict: bool = False,
     ) -> None:
         self.ensure_image_dir()
         self.ensure_workspace()
@@ -56,7 +64,7 @@ class MkosiBackend(Backend):
                 *forwarded,
                 "vm",
             ),
-            *self.runtime_tree_args(cwd, mounts),
+            *self.runtime_tree_args(cwd, mounts, strict=strict),
         ]
         self.run(
             [
@@ -153,9 +161,22 @@ class MkosiBackend(Backend):
         )
 
     def runtime_tree_args(
-        self, cwd: Path, mounts: Sequence[DirectoryMount] = ()
+        self,
+        cwd: Path,
+        mounts: Sequence[DirectoryMount] = (),
+        *,
+        strict: bool = False,
     ) -> list[str]:
-        return self.bind_mount_args("--runtime-tree", cwd, GUEST_WORK_MOUNT, mounts)
+        return self.bind_mount_args(
+            "--runtime-tree",
+            cwd,
+            GUEST_WORK_MOUNT,
+            mounts,
+            host_bind_root=(
+                GUEST_STRICT_CONFIG_MOUNT if strict else Path("/root")
+            ),
+            require_dir=strict,
+        )
 
     def ssh_remote_args(
         self, identity, cwd: Path, extra_args: Sequence[str]
@@ -165,10 +186,27 @@ class MkosiBackend(Backend):
             "export CLAUDE_CONFIG_DIR=/root/.claude && "
             + self.remote_workspace_setup(cwd)
         )
+        if recorded_strict(identity.state_file):
+            setup += self.remote_strict_config_setup()
         remote_script = shell_exec_command(cwd, forwarded, prefix=setup)
         if not forwarded or self.should_allocate_tty():
             return ["-t", remote_script]
         return [remote_script]
+
+    def remote_strict_config_setup(self) -> str:
+        relatives = " ".join(shlex.quote(str(rel)) for rel in HOST_BIND_MOUNTS)
+        staged = shlex.quote(str(GUEST_STRICT_CONFIG_MOUNT))
+        overlay = shlex.quote(str(GUEST_STRICT_OVERLAY_DIR))
+        return (
+            f"for rel in {relatives}; do "
+            f'lower={staged}/"$rel"; target=/root/"$rel"; '
+            'if [ -d "$lower" ] && ! mountpoint -q "$target"; then '
+            f'upper={overlay}/upper/"$rel"; work={overlay}/work/"$rel"; '
+            'mkdir -p "$target" "$upper" "$work" && '
+            'mount -t overlay overlay '
+            '-o "lowerdir=$lower,upperdir=$upper,workdir=$work" "$target" || exit 1; '
+            "fi; done && "
+        )
 
     def remote_workspace_setup(self, cwd: Path) -> str:
         remote_cwd = shlex.quote(str(cwd))

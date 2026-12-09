@@ -23,8 +23,12 @@ from agentic_sandbox.consts import (
     MAX_MACHINE_NAME_LENGTH,
 )
 
-from .backend import strip_separator
-from .mkosi_backend import GUEST_WORK_MOUNT, MkosiBackend
+from .backend import recorded_strict, strip_separator
+from .mkosi_backend import (
+    GUEST_STRICT_CONFIG_MOUNT,
+    GUEST_WORK_MOUNT,
+    MkosiBackend,
+)
 from .mounts import DirectoryMount, parse_mounts, recorded_mounts
 from .podman_backend import GUI_RUNTIME_DIR, PodmanBackend
 
@@ -112,6 +116,7 @@ class SandboxState:
     backend: str
     created_at: str
     mounts: list[str] = field(default_factory=list)
+    strict: bool = False
 
 
 # Compatibility alias for older callers and tests that still use the previous name.
@@ -195,6 +200,7 @@ class AgenticSandbox:
         graphics: bool = False,
         mounts: Sequence[str] = (),
         allow_unsafe_cwd: bool = False,
+        strict: bool = False,
     ) -> None:
         if backend_args and backend_args[0] != "--":
             raise AgenticSandboxError(
@@ -219,7 +225,11 @@ class AgenticSandbox:
         reserved_targets = [
             self.cwd,
             *(Path("/root") / relative for relative in HOST_BIND_MOUNTS),
-            GUEST_WORK_MOUNT if self.backend_name == "mkosi" else GUI_RUNTIME_DIR,
+            *(
+                (GUEST_WORK_MOUNT, GUEST_STRICT_CONFIG_MOUNT)
+                if self.backend_name == "mkosi"
+                else (GUI_RUNTIME_DIR,)
+            ),
         ]
         try:
             directory_mounts = parse_mounts(mounts, self.cwd, reserved_targets)
@@ -241,6 +251,8 @@ class AgenticSandbox:
                 self.backend.require_kvm(identity)
             if graphics:
                 self.backend.require_graphics(identity)
+            if strict:
+                self.backend.require_strict(identity)
             if wait:
                 self.backend.wait_until_ready(identity)
             self.write_state(identity)
@@ -257,9 +269,14 @@ class AgenticSandbox:
             **({"gui": True} if gui else {}),
             **({"kvm": True} if kvm else {}),
             **({"graphics": True} if graphics else {}),
+            **({"strict": True} if strict else {}),
             **({"mounts": directory_mounts} if directory_mounts else {}),
         )
-        self.write_state(identity, mounts=directory_mounts or None)
+        self.write_state(
+            identity,
+            mounts=directory_mounts or None,
+            strict=True if strict else None,
+        )
         if wait:
             self.backend.wait_until_ready(identity)
         if not quiet:
@@ -469,7 +486,10 @@ class AgenticSandbox:
             identity.state_file.unlink(missing_ok=True)
 
     def write_state(
-        self, identity: SandboxIdentity, mounts: Sequence[DirectoryMount] | None = None
+        self,
+        identity: SandboxIdentity,
+        mounts: Sequence[DirectoryMount] | None = None,
+        strict: bool | None = None,
     ) -> None:
         state = SandboxState(
             cwd=str(identity.cwd),
@@ -483,6 +503,11 @@ class AgenticSandbox:
                 [str(mount) for mount in mounts]
                 if mounts is not None
                 else recorded_mounts(identity.state_file)
+            ),
+            strict=(
+                strict
+                if strict is not None
+                else recorded_strict(identity.state_file)
             ),
         )
         identity.state_file.write_text(
@@ -584,6 +609,12 @@ def build_parser() -> argparse.ArgumentParser:
         "(guest defaults to the absolute host path)",
     )
     create_parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="isolate host agent config directories with ephemeral overlay mounts "
+        "(best-effort on mkosi)",
+    )
+    create_parser.add_argument(
         "--allow-unsafe-cwd",
         action="store_true",
         help="allow creating a sandbox for $HOME, /, system, or config directories",
@@ -664,6 +695,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 graphics=args.graphics,
                 mounts=args.mounts,
                 allow_unsafe_cwd=args.allow_unsafe_cwd,
+                strict=args.strict,
             )
             return 0
         if args.command == "run":

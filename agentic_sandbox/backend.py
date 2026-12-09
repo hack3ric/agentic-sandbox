@@ -45,6 +45,14 @@ def write_text_if_changed(target: Path, content: str, force: bool = False) -> No
         target.write_text(content, encoding="utf-8")
 
 
+def recorded_strict(state_file: Path) -> bool:
+    try:
+        state = json.loads(state_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(state, dict) and state.get("strict") is True
+
+
 class Backend(ABC):
     name = "backend"
     error_type: type[RuntimeError] = RuntimeError
@@ -143,12 +151,21 @@ class Backend(ABC):
         cwd: Path,
         work_target: Path,
         mounts: Sequence[DirectoryMount] = (),
+        *,
+        host_bind_root: Path = Path("/root"),
+        host_bind_suffix: str = "",
+        require_dir: bool = False,
     ) -> list[str]:
         args = [flag, f"{cwd}:{work_target}"]
         for relative in HOST_BIND_MOUNTS:
             source = self.paths.home / relative
-            if source.exists():
-                args.extend([flag, f"{source}:{Path('/root') / relative}"])
+            if source.is_dir() if require_dir else source.exists():
+                args.extend(
+                    [
+                        flag,
+                        f"{source}:{host_bind_root / relative}{host_bind_suffix}",
+                    ]
+                )
         for mount in mounts:
             args.extend([flag, str(mount)])
         return args
@@ -224,6 +241,7 @@ class Backend(ABC):
         wait: bool = True,
         backend_args: Sequence[str] = (),
         mounts: Sequence[DirectoryMount] = (),
+        strict: bool = False,
     ) -> None:
         raise NotImplementedError
 
@@ -232,6 +250,14 @@ class Backend(ABC):
             raise self.error_type(
                 f"{identity.machine_name} has different or unrecorded mounts; "
                 "stop and recreate it with the requested --mount options "
+                "(stopping discards the sandbox's writable layer)"
+            )
+
+    def require_strict(self, identity) -> None:
+        if not recorded_strict(identity.state_file):
+            raise self.error_type(
+                f"{identity.machine_name} was created without --strict; "
+                "stop and recreate it with create --strict "
                 "(stopping discards the sandbox's writable layer)"
             )
 
